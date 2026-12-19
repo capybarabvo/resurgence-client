@@ -3,6 +3,11 @@ import Scene from "../components/Scene";
 import type { AppInfo } from "../lib/api";
 import type { Launcher } from "../lib/useLauncher";
 
+function stageText(p: { stage: string; done: number; total: number }) {
+  if (p.stage.includes("Java")) return `${p.stage} · ${p.done}%`;
+  return `${p.stage}${p.total > 1 ? ` · ${p.done}/${p.total}` : ""}`;
+}
+
 export default function Home({ info, launcher, accountName, instanceName }: { info: AppInfo; launcher: Launcher; accountName: string | null; instanceName: string | null }) {
   const { phase, progress, message, play } = launcher;
   const busy = phase === "preparing" || phase === "running";
@@ -24,7 +29,7 @@ export default function Home({ info, launcher, accountName, instanceName }: { in
             </button>
             <span className="muted small">
               {phase === "preparing" && progress
-                ? `${progress.stage}${progress.total > 1 ? ` · ${progress.done}/${progress.total}` : ""}`
+                ? stageText(progress)
                 : phase === "preparing"
                 ? "Getting things ready…"
                 : phase === "running"

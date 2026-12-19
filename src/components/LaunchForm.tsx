@@ -30,7 +30,7 @@ export default function LaunchForm({ value, onChange }: { value: LaunchSettings;
 
   const javaHint =
     java === undefined ? "Looking for Java…"
-    : java === null ? "No Java 21 or newer found. Install Java 21, or paste the full path to java.exe."
+    : java === null ? "No Java 21 on this computer. The launcher downloads one the first time you press Play, or paste the full path to java.exe."
     : `Automatic uses Java ${java.major}${java.path === "java" ? " from your system" : ` (${java.path})`}.`;
 
   return (

@@ -466,12 +466,6 @@ async fn launch_game(app: tauri::AppHandle, state: tauri::State<'_, perf::GameSt
     let cfg = instance::load(&game_dir()?);
     let defaults = settings::load(&paths::Dirs::new()?.root).defaults;
     let inst = instance::effective(&cfg, &defaults);
-    let java = if inst.java_path.trim().is_empty() {
-        java::find_java(target::JAVA_MAJOR as u32)?
-    } else {
-        java::check_java(&inst.java_path, target::JAVA_MAJOR as u32)?;
-        inst.java_path.clone()
-    };
     // Signed-in account if there is one; development builds fall back to an offline test profile.
     let session = auth::active_session(&http()?).await?;
     if session.is_none() && !cfg!(debug_assertions) {
@@ -483,6 +477,13 @@ async fn launch_game(app: tauri::AppHandle, state: tauri::State<'_, perf::GameSt
             "launch-progress",
             ProgressPayload { stage: stage.to_string(), done, total },
         );
+    };
+    // Your own Java setting, or the Java on this PC, or a Java 21 the launcher downloads once.
+    let java = if inst.java_path.trim().is_empty() {
+        java::ensure(target::JAVA_MAJOR as u32, &http()?, &progress).await?
+    } else {
+        java::check_java(&inst.java_path, target::JAVA_MAJOR as u32)?;
+        inst.java_path.clone()
     };
     let mut child = minecraft::launch::launch(&progress, target::MINECRAFT_VERSION, &java, session, &inst).await?;
     if let Ok(mut g) = state.0.lock() {

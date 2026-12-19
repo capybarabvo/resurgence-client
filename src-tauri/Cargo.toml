@@ -14,6 +14,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 tokio = { version = "1", features = ["fs", "rt-multi-thread", "macros", "time"] }
 futures-util = "0.3"
 sha1 = "0.10"
+sha2 = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 dirs = "5"
 sysinfo = "0.32"
