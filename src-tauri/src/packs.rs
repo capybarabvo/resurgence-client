@@ -46,6 +46,8 @@ pub fn list(game_dir: &Path) -> Result<Vec<InstalledMod>, String> {
                 .map(|m| m.name.clone())
                 .unwrap_or_else(|| file[..file.len() - 4].to_string()),
             source: m.map(|m| m.source.clone()),
+            project_id: m.map(|m| m.project_id.clone()),
+            icon: m.and_then(|m| m.icon.clone()),
             file,
         });
     }
@@ -102,7 +104,7 @@ pub async fn install(
     key: Option<&str>,
 ) -> Result<String, String> {
     let r: Resolved = match source {
-        "modrinth" => modrinth::resolve_pack(http, id, mc).await?,
+        "modrinth" => modrinth::resolve(http, id, Some(mc), None).await?,
         "curseforge" => {
             let key = key.ok_or("Add your CurseForge API key first")?;
             curseforge::resolve_pack(http, key, id, mc).await?
@@ -116,7 +118,7 @@ pub async fn install(
     let mut meta = load_meta(&dir);
     meta.insert(
         name,
-        Meta { source: source.to_string(), project_id: r.project_id.clone(), name: r.name.clone() },
+        Meta::of(source, &r),
     );
     save_meta(&dir, &meta)?;
     Ok(r.name)

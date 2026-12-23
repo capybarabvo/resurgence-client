@@ -14,12 +14,12 @@ const act = (fn: (w: Win) => Promise<void>) => () => {
 };
 
 export default function Titlebar() {
-  const { resolved, setChoice } = useTheme();
+  const { resolved, setTheme } = useTheme();
   const next = resolved === "dark" ? "light" : "dark";
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="window-controls">
-        <button aria-label={`Switch to ${next} mode`} title={`Switch to ${next} mode`} onClick={() => setChoice(next)}>
+        <button aria-label={`Switch to ${next} mode`} title={`Switch to ${next} mode`} onClick={() => setTheme({ choice: next })}>
           {resolved === "dark" ? <Sun /> : <Moon />}
         </button>
         <button aria-label="Minimize" onClick={act((w) => w.minimize())}>

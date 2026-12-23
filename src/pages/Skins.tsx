@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { FileUp, Trash2, Upload } from "lucide-react";
 import SkinPreview from "../components/SkinPreview";
+import { useLibrary } from "../lib/library";
+import { useFileDrop, withExt } from "../lib/useFileDrop";
 
 interface Skin { id: string; name: string; variant: "classic" | "slim"; dataUrl: string }
 interface SkinList { skins: Skin[]; selected: string | null }
-type Note = { kind: "ok" | "error"; text: string } | null;
 
 function toBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -19,11 +19,10 @@ function toBase64(file: File): Promise<string> {
 
 export default function Skins() {
   const [list, setList] = useState<SkinList>({ skins: [], selected: null });
-  const [signedIn, setSignedIn] = useState(false);
+  const { account, run: report } = useLibrary();
+  const signedIn = account !== null;
   const [username, setUsername] = useState("");
-  const [note, setNote] = useState<Note>(null);
   const [busy, setBusy] = useState(false);
-  const [dragging, setDragging] = useState(false);
 
   const refresh = useCallback(async () => {
     try { setList(await invoke<SkinList>("list_skins")); } catch { /* browser preview */ }
@@ -31,42 +30,20 @@ export default function Skins() {
 
   const run = useCallback(async (fn: () => Promise<unknown>, ok?: string) => {
     setBusy(true);
-    setNote(null);
-    try {
-      await fn();
-      if (ok) setNote({ kind: "ok", text: ok });
-    } catch (e) {
-      setNote({ kind: "error", text: String(e) });
-    } finally {
-      setBusy(false);
-      refresh();
-    }
-  }, [refresh]);
-
-  useEffect(() => {
+    await report(fn, ok ? () => ok : undefined);
+    setBusy(false);
     refresh();
-    invoke<{ active: string | null }>("list_accounts").then((a) => setSignedIn(a.active !== null)).catch(() => {});
-  }, [refresh]);
+  }, [refresh, report]);
 
-  useEffect(() => {
-    let un: (() => void) | undefined;
-    let dead = false;
-    getCurrentWebview()
-      .onDragDropEvent((e) => {
-        const p = e.payload;
-        if (p.type === "enter" || p.type === "over") setDragging(true);
-        else if (p.type === "leave") setDragging(false);
-        else if (p.type === "drop") {
-          setDragging(false);
-          const pngs = p.paths.filter((x) => x.toLowerCase().endsWith(".png"));
-          if (pngs.length === 0) { setNote({ kind: "error", text: "Only .png skin files can be dropped here." }); return; }
-          run(async () => { for (const path of pngs) await invoke("add_skin_path", { path }); }, "Skin added.");
-        }
-      })
-      .then((f) => { if (dead) f(); else un = f; })
-      .catch(() => {});
-    return () => { dead = true; un?.(); };
-  }, [run]);
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const dragging = useFileDrop((paths) => {
+    const pngs = withExt(paths, ".png");
+    run(async () => {
+      if (!pngs.length) throw "Only .png skin files can be dropped here.";
+      for (const path of pngs) await invoke("add_skin_path", { path });
+    }, "Skin added.");
+  });
 
   async function onFiles(files: FileList | null) {
     if (!files) return;
@@ -81,7 +58,7 @@ export default function Skins() {
   const selected = list.skins.find((s) => s.id === list.selected) ?? null;
 
   return (
-    <div className="page wide">
+    <div className="page">
       <header>
         <h1>Skins</h1>
         <p className="muted">Collect skins, preview them, and apply one to your account.</p>
@@ -98,16 +75,14 @@ export default function Skins() {
         </form>
       </div>
 
-      {note && <p className={note.kind === "error" ? "error" : "ok"}>{note.text}</p>}
-
       {list.skins.length === 0 ? (
-        <section className="panel"><p className="muted">No skins yet. Add a .png, drop one into this window, or copy a player's skin by name.</p></section>
+        <section className="panel glass empty"><p className="muted">No skins yet. Add a .png, drop one into this window, or copy a player's skin by name.</p></section>
       ) : (
         <div className="skins-layout">
           <ul className="skin-grid">
             {list.skins.map((s) => (
               <li key={s.id}>
-                <button className={s.id === list.selected ? "skin-card sel" : "skin-card"} onClick={() => run(() => invoke("select_skin", { id: s.id }))}>
+                <button className={s.id === list.selected ? "skin-card glass sel" : "skin-card glass"} onClick={() => run(() => invoke("select_skin", { id: s.id }))}>
                   <SkinPreview src={s.dataUrl} slim={s.variant === "slim"} scale={4} />
                   <span className="small">{s.name}</span>
                 </button>
@@ -116,7 +91,7 @@ export default function Skins() {
           </ul>
 
           {selected && (
-            <aside className="panel stack skin-side">
+            <aside className="panel glass skin-side">
               <SkinPreview src={selected.dataUrl} slim={selected.variant === "slim"} scale={9} />
               <strong>{selected.name}</strong>
               <div className="seg" role="group" aria-label="Arm model">
@@ -124,10 +99,10 @@ export default function Skins() {
                 <button className={selected.variant === "slim" ? "on" : ""} onClick={() => run(() => invoke("set_skin_variant", { id: selected.id, variant: "slim" }))}>Slim</button>
               </div>
               <button className="small-btn" disabled={busy || !signedIn} onClick={() => run(() => invoke("apply_skin", { id: selected.id }), "Skin applied to your account.")}>
-                Apply to account
+                {account ? `Apply to ${account.name}` : "Apply to account"}
               </button>
               {!signedIn && <p className="muted small">Sign in on the Accounts page to apply skins.</p>}
-              <button className="icon-btn" aria-label="Delete skin" onClick={() => run(() => invoke("remove_skin", { id: selected.id }))}>
+              <button className="icon-btn danger" aria-label="Delete skin" onClick={() => run(() => invoke("remove_skin", { id: selected.id }))}>
                 <Trash2 size={16} />
               </button>
             </aside>

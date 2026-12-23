@@ -5,7 +5,7 @@ export function Group({ title, children }: { title: string; children: ReactNode 
   return (
     <section className="group">
       <h2>{title}</h2>
-      <div className="card">{children}</div>
+      <div className="card glass">{children}</div>
     </section>
   );
 }

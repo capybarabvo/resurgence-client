@@ -73,8 +73,11 @@ pub async fn search(
     query: &str,
     mc: &str,
     loader: &str,
+    offset: u32,
 ) -> Result<Vec<ModHit>, String> {
+    let index = offset.to_string();
     let mut q: Vec<(&str, &str)> = vec![
+        ("index", index.as_str()),
         ("gameId", MINECRAFT_GAME_ID),
         ("classId", MODS_CLASS_ID),
         ("gameVersion", mc),
@@ -158,6 +161,7 @@ pub async fn resolve(
         sha1: f.hashes.iter().find(|h| h.algo == 1).map(|h| h.value.clone()),
         project_id: id.to_string(),
         name: m.data.name,
+        icon: m.data.logo.map(|l| l.thumbnail_url),
         deps: f
             .dependencies
             .iter()
@@ -171,8 +175,10 @@ pub async fn resolve(
 
 const PACKS_CLASS_ID: &str = "12";
 
-pub async fn search_packs(http: &reqwest::Client, key: &str, query: &str, mc: &str) -> Result<Vec<ModHit>, String> {
+pub async fn search_packs(http: &reqwest::Client, key: &str, query: &str, mc: &str, offset: u32) -> Result<Vec<ModHit>, String> {
+    let index = offset.to_string();
     let mut q: Vec<(&str, &str)> = vec![
+        ("index", index.as_str()),
         ("gameId", MINECRAFT_GAME_ID),
         ("classId", PACKS_CLASS_ID),
         ("gameVersion", mc),
@@ -225,6 +231,7 @@ pub async fn resolve_pack(http: &reqwest::Client, key: &str, id: &str, mc: &str)
         sha1: f.hashes.iter().find(|h| h.algo == 1).map(|h| h.value.clone()),
         project_id: id.to_string(),
         name: m.data.name,
+        icon: m.data.logo.map(|l| l.thumbnail_url),
         deps: vec![],
     })
 }

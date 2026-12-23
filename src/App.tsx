@@ -1,75 +1,70 @@
-import { useCallback, useEffect, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Dock from "./components/Dock";
+import Scene from "./components/Scene";
 import Sidebar, { PageId } from "./components/Sidebar";
 import Titlebar from "./components/Titlebar";
-import Home from "./pages/Home";
-import Mods from "./pages/Mods";
-import Skins from "./pages/Skins";
+import Toasts from "./components/Toasts";
+import { useLibrary } from "./lib/library";
 import Accounts from "./pages/Accounts";
-import Settings from "./pages/Settings";
+import Discover, { Kind } from "./pages/Discover";
+import Home from "./pages/Home";
+import InstanceView from "./pages/InstanceView";
 import Instances from "./pages/Instances";
 import Performance from "./pages/Performance";
-import Placeholder from "./pages/Placeholder";
-import { AppInfo, getAppInfo } from "./lib/api";
-import { useLauncher } from "./lib/useLauncher";
+import Settings from "./pages/Settings";
+import Skins from "./pages/Skins";
 
 export default function App() {
+  const { loaded, instances } = useLibrary();
   const [page, setPage] = useState<PageId>("home");
-  const [info, setInfo] = useState<AppInfo | null>(null);
-  const [accountName, setAccountName] = useState<string | null>(null);
-  const [instanceName, setInstanceName] = useState<string | null>(null);
-  const launcher = useLauncher();
+  /** Instance opened from the library; null shows the library itself. */
+  const [opened, setOpened] = useState<string | null>(null);
+  /** What Discover should start on when another page sends you there. */
+  const [browse, setBrowse] = useState<{ kind: Kind; target: string | null }>({ kind: "mod", target: null });
+  const content = useRef<HTMLElement>(null);
 
-  const refreshAccount = useCallback(async () => {
-    try {
-      const l = await invoke<{ accounts: { uuid: string; name: string }[]; active: string | null }>("list_accounts");
-      setAccountName(l.accounts.find((a) => a.uuid === l.active)?.name ?? null);
-    } catch { /* browser preview */ }
+  const navigate = useCallback((p: PageId) => {
+    setOpened(null);
+    if (p === "discover") setBrowse({ kind: "mod", target: null });
+    setPage(p);
+  }, []);
+  const openInstance = useCallback((id: string) => { setPage("instances"); setOpened(id); }, []);
+  const discover = useCallback((kind: Kind, target: string | null) => {
+    setBrowse({ kind, target });
+    setOpened(null);
+    setPage("discover");
   }, []);
 
-  const refreshInstance = useCallback(async () => {
-    try {
-      const i = await invoke<{ name: string } | null>("get_active_instance");
-      setInstanceName(i?.name ?? null);
-    } catch { /* browser preview */ }
-  }, []);
+  useEffect(() => { content.current?.scrollTo(0, 0); }, [page, opened]);
 
-  useEffect(() => {
-    getAppInfo().then(setInfo);
-    refreshAccount();
-    refreshInstance();
-  }, [refreshAccount, refreshInstance]);
-
-  if (!info) return null;
+  if (!loaded) return <Scene />;
+  const instance = opened ? instances.find((i) => i.id === opened) : undefined;
 
   const view = {
-    home: <Home info={info} launcher={launcher} accountName={accountName} instanceName={instanceName} />,
-    mods: <Mods />,
-    skins: <Skins />,
-    accounts: <Accounts onChange={refreshAccount} />,
-    instances: <Instances onChange={refreshInstance} />,
-    performance: <Performance />,
-    settings: <Settings />,
-  }[page];
+    home: () => <Home onOpen={openInstance} onNavigate={navigate} />,
+    instances: () => instance
+      ? <InstanceView key={instance.id} instance={instance} onBack={() => setOpened(null)} onDiscover={discover} />
+      : <Instances onOpen={openInstance} onDiscover={discover} />,
+    discover: () => <Discover initialKind={browse.kind} initialTarget={browse.target} onOpen={openInstance} />,
+    skins: () => <Skins />,
+    accounts: () => <Accounts />,
+    performance: () => <Performance />,
+    settings: () => <Settings />,
+  }[page]();
 
   return (
-    <div className="shell">
-      <Titlebar />
-      <Sidebar page={page} onNavigate={setPage} accountName={accountName} />
-      <main className="content">
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={page}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16, ease: "easeOut" }}
-          >
-            {view}
-          </motion.div>
-        </AnimatePresence>
-      </main>
-    </div>
+    <>
+      <Scene />
+      <div className={page === "home" ? "veil" : "veil on"} />
+      <div className="shell">
+        <Titlebar />
+        <Sidebar page={page} onNavigate={navigate} />
+        <main className="content" ref={content}>
+          <div key={`${page}/${opened ?? ""}`} className="enter">{view}</div>
+        </main>
+        <Dock hidden={page === "home" || instance !== undefined} onOpen={openInstance} />
+      </div>
+      <Toasts />
+    </>
   );
 }

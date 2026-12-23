@@ -1,5 +1,5 @@
 use super::{args::build_command_args, download::*, rules::rules_allow, types::*};
-use crate::instance::{InstanceConfig, InstanceSettings};
+use crate::instance::InstanceConfig;
 use crate::paths::Dirs;
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -49,12 +49,69 @@ fn extract_natives(jars: &[PathBuf], out: &Path) -> Result<(), String> {
                 continue;
             }
             if let Some(file_name) = Path::new(&name).file_name() {
-                let mut dest = File::create(out.join(file_name)).map_err(es)?;
+                let path = out.join(file_name);
+                // Already there: skip it. Another running game may have this very file loaded.
+                if fs::metadata(&path).map_or(false, |m| m.len() == entry.size()) {
+                    continue;
+                }
+                let mut dest = match File::create(&path) {
+                    Ok(f) => f,
+                    Err(_) if path.exists() => continue,
+                    Err(e) => return Err(es(e)),
+                };
                 std::io::copy(&mut entry, &mut dest).map_err(es)?;
             }
         }
     }
     Ok(())
+}
+
+/// "…:natives-windows-arm64" is for another processor than "…:natives-windows".
+fn native_for_arch(name: &str, arch: &str) -> bool {
+    let suffix = if name.ends_with("-arm64") || name.ends_with("-aarch_64") {
+        "arm64"
+    } else if name.ends_with("-x86") {
+        "x86"
+    } else {
+        return arch == "x86_64" || !name.contains(":natives-windows");
+    };
+    suffix == arch
+}
+
+async fn manifest(http: &reqwest::Client, dirs: &Dirs) -> Result<VersionManifest, String> {
+    let file = dirs.versions().join("manifest.json");
+    let fresh = fs::metadata(&file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .map_or(false, |age| age.as_secs() < 6 * 3600);
+    let read = || fs::read(&file).ok().and_then(|b| serde_json::from_slice::<VersionManifest>(&b).ok());
+    if fresh {
+        if let Some(m) = read() {
+            return Ok(m);
+        }
+    }
+    match fetch(http, MANIFEST_URL).await {
+        Ok(bytes) => {
+            let m = serde_json::from_slice(&bytes).map_err(es)?;
+            fs::create_dir_all(dirs.versions()).map_err(es)?;
+            let _ = fs::write(&file, &bytes);
+            Ok(m)
+        }
+        // Offline: an old list is better than none.
+        Err(e) => read().ok_or(e),
+    }
+}
+
+/// Release versions the launcher can run, newest first. 1.14 is where Fabric starts.
+pub async fn releases(http: &reqwest::Client) -> Result<Vec<String>, String> {
+    let list = manifest(http, &Dirs::new()?).await?;
+    Ok(list
+        .versions
+        .into_iter()
+        .filter(|v| v.kind == "release" && v.release_time.as_str() >= "2019-04-23")
+        .map(|v| v.id)
+        .collect())
 }
 
 pub struct Prepared {
@@ -70,13 +127,17 @@ pub struct Prepared {
 }
 
 /// Downloads and verifies everything needed to run `version_id`.
-pub async fn prepare(on: &Progress, version_id: &str, cfg: &InstanceConfig) -> Result<Prepared, String> {
+async fn prepare(http: &reqwest::Client, on: &Progress, id: &str, cfg: &InstanceConfig) -> Result<Prepared, String> {
+    // Two instances started together share libraries and assets: download for one at a time.
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = TURN.lock().await;
+
+    let version_id = cfg.game_version.as_str();
+    if !crate::instances::valid_version(version_id) {
+        return Err("This instance has an invalid Minecraft version.".to_string());
+    }
     let dirs = Dirs::new()?;
     let (os, arch) = (os_name(), arch_name());
-    let http = reqwest::Client::builder()
-        .user_agent("ResurgenceClient/0.1")
-        .build()
-        .map_err(es)?;
 
     let version_dir = dirs.versions().join(version_id);
     let meta_file = version_dir.join(format!("{version_id}.json"));
@@ -88,11 +149,7 @@ pub async fn prepare(on: &Progress, version_id: &str, cfg: &InstanceConfig) -> R
         Some(m) => m,
         None => {
             on("Fetching version info", 0, 1);
-            let manifest: VersionManifest = http
-                .get(MANIFEST_URL)
-                .send().await.map_err(es)?
-                .error_for_status().map_err(es)?
-                .json().await.map_err(es)?;
+            let manifest = manifest(http, &dirs).await?;
             let entry = manifest
                 .versions
                 .iter()
@@ -122,6 +179,18 @@ pub async fn prepare(on: &Progress, version_id: &str, cfg: &InstanceConfig) -> R
                 continue;
             }
         }
+        let classified = lib
+            .natives
+            .get(os)
+            .and_then(|key| lib.downloads.as_ref()?.classifiers.get(key));
+        if let Some(nat) = classified {
+            let dest = libraries_dir.join(&nat.path);
+            if let Some(sz) = nat.size {
+                sizes.insert(dest.clone(), sz);
+            }
+            jobs.push(Job { url: nat.url.clone(), dest: dest.clone(), sha1: Some(nat.sha1.clone()) });
+            native_jars.push(dest);
+        }
         let Some(art) = lib.downloads.as_ref().and_then(|d| d.artifact.as_ref()) else {
             continue;
         };
@@ -130,7 +199,7 @@ pub async fn prepare(on: &Progress, version_id: &str, cfg: &InstanceConfig) -> R
             sizes.insert(dest.clone(), sz);
         }
         jobs.push(Job { url: art.url.clone(), dest: dest.clone(), sha1: Some(art.sha1.clone()) });
-        if lib.name.contains(":natives-") {
+        if lib.name.contains(":natives-") && native_for_arch(&lib.name, arch) {
             native_jars.push(dest.clone());
         }
         classpath.push(dest);
@@ -152,7 +221,7 @@ pub async fn prepare(on: &Progress, version_id: &str, cfg: &InstanceConfig) -> R
     let mut extra_game: Vec<String> = Vec::new();
     if cfg.loader == "fabric" {
         on("Fetching Fabric loader", 0, 1);
-        let lp = crate::loaders::fabric::profile(&http, &libraries_dir, version_id, cfg.loader_version.as_deref()).await?;
+        let lp = crate::loaders::fabric::profile(http, &libraries_dir, version_id, cfg.loader_version.as_deref()).await?;
         meta.main_class = lp.main_class;
         jobs.extend(lp.jobs);
         let mut cp = lp.classpath;
@@ -162,11 +231,25 @@ pub async fn prepare(on: &Progress, version_id: &str, cfg: &InstanceConfig) -> R
         extra_game = lp.game;
     }
 
+    // Mojang's logging setup closes the Log4Shell hole in the versions that shipped with it.
+    let java_major = meta.java_version.as_ref().map_or(8, |j| j.major_version);
+    if java_major < 17 || version_id == "1.18" {
+        if let Some(log) = meta.logging.as_ref().and_then(|l| l.client.as_ref()) {
+            let name = Path::new(&log.file.id).file_name().ok_or("Bad logging file name")?;
+            let dest = dirs.assets().join("log_configs").join(name);
+            if let Some(sz) = log.file.size {
+                sizes.insert(dest.clone(), sz);
+            }
+            jobs.push(Job { url: log.file.url.clone(), dest: dest.clone(), sha1: Some(log.file.sha1.clone()) });
+            extra_jvm.push(log.argument.replace("${path}", &dest.to_string_lossy()));
+        }
+    }
+
     // Asset index first: it tells us which asset files to fetch.
     let assets_root = dirs.assets();
     let index_path = assets_root.join("indexes").join(format!("{}.json", meta.asset_index.id));
     ensure_file(
-        &http,
+        http,
         &Job {
             url: meta.asset_index.url.clone(),
             dest: index_path.clone(),
@@ -176,7 +259,7 @@ pub async fn prepare(on: &Progress, version_id: &str, cfg: &InstanceConfig) -> R
     .await?;
     let index: AssetIndex = serde_json::from_slice(&fs::read(&index_path).map_err(es)?).map_err(es)?;
     for obj in index.objects.values() {
-        let prefix = &obj.hash[..2];
+        let prefix = obj.hash.get(..2).ok_or("Bad asset index")?;
         let dest = assets_root.join("objects").join(prefix).join(&obj.hash);
         if let Some(sz) = obj.size {
             sizes.insert(dest.clone(), sz);
@@ -194,7 +277,7 @@ pub async fn prepare(on: &Progress, version_id: &str, cfg: &InstanceConfig) -> R
         .filter(|j| !already_ok(j, sizes.get(&j.dest).copied()))
         .collect();
     if !todo.is_empty() {
-        download_all(&http, todo, &|done, total| on("Downloading game files", done, total)).await?;
+        download_all(http, todo, &|done, total| on("Downloading game files", done, total)).await?;
     }
 
     on("Preparing natives", 1, 1);
@@ -208,23 +291,37 @@ pub async fn prepare(on: &Progress, version_id: &str, cfg: &InstanceConfig) -> R
         .collect::<Vec<_>>()
         .join(sep);
 
-    let game_dir = dirs.instance(&crate::instances::active_id(&dirs));
-    fs::create_dir_all(&game_dir).map_err(es)?;
+    let game_dir = crate::instances::existing(&dirs, id)?;
 
     Ok(Prepared { meta, classpath, game_dir, assets_root, natives_dir, libraries_dir, root: dirs.root.clone(), extra_jvm, extra_game })
 }
 
+/// Everything Java prints for this instance's last launch.
+pub fn launch_log(root: &Path, id: &str) -> PathBuf {
+    root.join("logs").join(format!("launch-{id}.log"))
+}
+
 /// Launches the game with a signed-in session, or an offline test profile when `session` is None.
 pub async fn launch(
+    http: &reqwest::Client,
     on: &Progress,
-    version_id: &str,
-    java: &str,
+    id: &str,
     session: Option<crate::auth::Session>,
-    settings: &InstanceSettings,
 ) -> Result<Child, String> {
     let dirs = Dirs::new()?;
-    let cfg = crate::instance::load(&dirs.instance(&crate::instances::active_id(&dirs)));
-    let p = prepare(on, version_id, &cfg).await?;
+    let cfg = crate::instance::load(&crate::instances::existing(&dirs, id)?);
+    let settings = &crate::instance::effective(&cfg, &crate::settings::load(&dirs.root).defaults);
+    let p = prepare(http, on, id, &cfg).await?;
+    let version_id = cfg.game_version.as_str();
+
+    // The instance's own Java, or one on this PC that fits this version, or one downloaded once.
+    let major = p.meta.java_version.as_ref().map_or(8, |j| j.major_version);
+    let java = if settings.java_path.trim().is_empty() {
+        crate::java::ensure(major, http, on).await?
+    } else {
+        crate::java::check_java(&settings.java_path, major)?;
+        settings.java_path.clone()
+    };
     on("Starting game", 1, 1);
 
     // First launch of an instance: start from the user's in-game defaults (never overwrites).
@@ -280,7 +377,7 @@ pub async fn launch(
 
     let logs = p.root.join("logs");
     fs::create_dir_all(&logs).map_err(es)?;
-    let log = File::create(logs.join("launch.log")).map_err(es)?;
+    let log = File::create(launch_log(&p.root, id)).map_err(es)?;
     let log_err = log.try_clone().map_err(es)?;
 
     let mut cmd = Command::new(java);

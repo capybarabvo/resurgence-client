@@ -141,7 +141,12 @@ pub async fn add_username(http: &reqwest::Client, name: &str) -> Result<(), Stri
     let prof: Value = resp.error_for_status().map_err(es)?.json().await.map_err(es)?;
     let id = prof["id"].as_str().ok_or("Player not found")?.to_string();
     let display = prof["name"].as_str().unwrap_or(name).to_string();
+    let (bytes, variant) = current_skin(http, &id).await?;
+    add_bytes(&display, &bytes, variant)
+}
 
+/// The skin a player wears right now, and its arm model.
+async fn current_skin(http: &reqwest::Client, id: &str) -> Result<(Vec<u8>, &'static str), String> {
     let session: Value = http
         .get(format!("https://sessionserver.mojang.com/session/minecraft/profile/{id}"))
         .send().await.map_err(es)?
@@ -150,13 +155,46 @@ pub async fn add_username(http: &reqwest::Client, name: &str) -> Result<(), Stri
     let encoded = session["properties"][0]["value"].as_str().ok_or("This player has no skin data")?;
     let tex: Value = serde_json::from_slice(&B64.decode(encoded).map_err(es)?).map_err(es)?;
     let skin = &tex["textures"]["SKIN"];
-    let url = skin["url"].as_str().ok_or("This player uses the default skin")?;
+    // Mojang still hands out http links; the same file is served over https.
+    let url = skin["url"].as_str().ok_or("This player uses the default skin")?.replacen("http://", "https://", 1);
     if !url.starts_with("https://textures.minecraft.net/") {
         return Err("Unexpected skin location.".to_string());
     }
     let variant = if skin["metadata"]["model"].as_str() == Some("slim") { "slim" } else { "classic" };
-    let bytes = fetch(http, url).await?;
-    add_bytes(&display, &bytes, variant)
+    Ok((fetch(http, &url).await?, variant))
+}
+
+fn head_file(uuid: &str) -> Result<PathBuf, String> {
+    if uuid.is_empty() || !uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Err("Unknown account".to_string());
+    }
+    Ok(Dirs::new()?.root.join("heads").join(format!("{uuid}.png")))
+}
+
+/// Skin of a signed-in account, for its avatar. Kept on disk for a day.
+pub async fn account_skin(http: &reqwest::Client, uuid: &str) -> Result<String, String> {
+    let file = head_file(uuid)?;
+    let fresh = fs::metadata(&file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .map_or(false, |age| age.as_secs() < 86_400);
+    let bytes = if fresh {
+        fs::read(&file).map_err(es)?
+    } else {
+        match current_skin(http, uuid).await {
+            Ok((bytes, _)) => {
+                validate_png(&bytes)?;
+                if let Some(d) = file.parent() {
+                    fs::create_dir_all(d).map_err(es)?;
+                }
+                fs::write(&file, &bytes).map_err(es)?;
+                bytes
+            }
+            Err(e) => fs::read(&file).map_err(|_| e)?,
+        }
+    };
+    Ok(format!("data:image/png;base64,{}", B64.encode(bytes)))
 }
 
 pub fn select(id: &str) -> Result<(), String> {
@@ -194,7 +232,7 @@ pub async fn apply(http: &reqwest::Client, id: &str) -> Result<(), String> {
     let idx = load();
     let e = idx.skins.iter().find(|s| s.id == id).ok_or("Skin not found")?;
     let bytes = fs::read(dir()?.join(&e.file)).map_err(es)?;
-    let session = crate::auth::active_session(http)
+    let session = crate::auth::session(http, None)
         .await?
         .ok_or("Sign in first to change your skin.")?;
     let part = reqwest::multipart::Part::bytes(bytes)
@@ -208,6 +246,7 @@ pub async fn apply(http: &reqwest::Client, id: &str) -> Result<(), String> {
         .multipart(form)
         .send().await.map_err(es)?;
     if resp.status().is_success() {
+        let _ = fs::remove_file(head_file(&session.uuid)?);
         Ok(())
     } else {
         Err(format!("Mojang rejected the skin ({}).", resp.status()))

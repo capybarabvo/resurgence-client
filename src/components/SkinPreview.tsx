@@ -1,5 +1,17 @@
 import { useEffect, useRef } from "react";
 
+/** Very old skins fill the unused hat area with a solid color; the game ignores it, so do we. */
+export function hasHat(img: HTMLImageElement): boolean {
+  const c = document.createElement("canvas");
+  c.width = c.height = 8;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return false;
+  ctx.drawImage(img, 40, 8, 8, 8, 0, 0, 8, 8);
+  const { data } = ctx.getImageData(0, 0, 8, 8);
+  for (let i = 3; i < data.length; i += 4) if (data[i] < 255) return true;
+  return false;
+}
+
 /** Front view of a Minecraft skin, drawn pixel-perfect from the PNG. */
 export default function SkinPreview({ src, slim, scale = 6 }: { src: string; slim: boolean; scale?: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -38,7 +50,7 @@ export default function SkinPreview({ src, slim, scale = 6 }: { src: string; sli
       else draw(20, 52, 4, 12, 8, 20);
 
       // outer layer (not present on old 64x32 skins)
-      draw(40, 8, 8, 8, 4, 0); // hat
+      if (!legacy || hasHat(img)) draw(40, 8, 8, 8, 4, 0); // hat
       if (!legacy) {
         draw(20, 36, 8, 12, 4, 8); // jacket
         draw(44, 36, arm, 12, slim ? 1 : 0, 8);

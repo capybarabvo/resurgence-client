@@ -1,176 +1,134 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { Copy, FileUp, Plus, SlidersHorizontal, Trash2, Upload } from "lucide-react";
-import LaunchForm, { LaunchSettings } from "../components/LaunchForm";
+import { FileUp, Package, Plus, Search } from "lucide-react";
+import Dialog from "../components/Dialog";
+import { InstanceIcon } from "../components/Icons";
+import PlayButton from "../components/PlayButton";
+import VersionSelect from "../components/VersionSelect";
+import { lastPlayed, loaderName, plural, progressText } from "../lib/format";
+import { useGames, useLibrary } from "../lib/library";
+import { useFileDrop, withExt } from "../lib/useFileDrop";
+import type { Kind } from "./Discover";
 
-interface Info { id: string; name: string; loader: string; customSettings: boolean; active: boolean; mods: number }
-interface Cfg { name: string; loader: string; settings: LaunchSettings | null }
-type Note = { kind: "ok" | "error"; text: string } | null;
+type Sort = "played" | "name" | "version";
 
-export default function Instances({ onChange }: { onChange: () => void }) {
-  const [list, setList] = useState<Info[]>([]);
-  const [open, setOpen] = useState<string | null>(null);
-  const [cfg, setCfg] = useState<Cfg | null>(null);
-  const [draft, setDraft] = useState<LaunchSettings | null>(null);
-  const [nameDraft, setNameDraft] = useState("");
-  const [newName, setNewName] = useState("");
-  const [newLoader, setNewLoader] = useState("vanilla");
-  const [confirmDel, setConfirmDel] = useState<string | null>(null);
-  const [note, setNote] = useState<Note>(null);
-  const [dragging, setDragging] = useState(false);
+function NewInstance({ onClose, onCreated, onModpacks }: { onClose: () => void; onCreated: (id: string) => void; onModpacks: () => void }) {
+  const { run, refresh, active } = useLibrary();
+  const [name, setName] = useState("");
+  const [loader, setLoader] = useState("fabric");
+  const [version, setVersion] = useState(active?.gameVersion ?? "1.21.11");
+  const [busy, setBusy] = useState(false);
 
-  const refresh = useCallback(async () => {
-    try { setList(await invoke<Info[]>("list_instances")); } catch { /* browser preview */ }
-    onChange();
-  }, [onChange]);
-
-  useEffect(() => { refresh(); }, [refresh]);
-
-  const act = useCallback(async <T,>(fn: () => Promise<T>, ok?: (r: T) => string) => {
-    setNote(null);
-    try {
-      const r = await fn();
-      if (ok) setNote({ kind: "ok", text: ok(r) });
-      return r;
-    } catch (e) {
-      setNote({ kind: "error", text: String(e) });
-    } finally {
-      refresh();
-    }
-  }, [refresh]);
-
-  async function toggleOpen(id: string) {
-    if (open === id) { setOpen(null); return; }
-    try {
-      const c = await invoke<Cfg>("get_instance_config", { id });
-      setCfg(c);
-      setDraft(c.settings);
-      setNameDraft(c.name);
-      setOpen(id);
-      setConfirmDel(null);
-    } catch (e) { setNote({ kind: "error", text: String(e) }); }
-  }
-
-  // Drop an exported instance (.zip) anywhere on the window to import it.
-  useEffect(() => {
-    let un: (() => void) | undefined;
-    let dead = false;
-    getCurrentWebview()
-      .onDragDropEvent((e) => {
-        const p = e.payload;
-        if (p.type === "enter" || p.type === "over") setDragging(true);
-        else if (p.type === "leave") setDragging(false);
-        else if (p.type === "drop") {
-          setDragging(false);
-          const zip = p.paths.find((x) => x.toLowerCase().endsWith(".zip"));
-          if (!zip) { setNote({ kind: "error", text: "Drop a .zip exported from Resurgence." }); return; }
-          act(() => invoke<string>("import_instance", { path: zip }), () => "Instance imported.");
-        }
-      })
-      .then((f) => { if (dead) f(); else un = f; })
-      .catch(() => {});
-    return () => { dead = true; un?.(); };
-  }, [act]);
-
-  async function useCustom() {
-    const defaults = await invoke<LaunchSettings>("get_defaults").catch(() => null);
-    if (defaults) setDraft(defaults);
+  async function create() {
+    setBusy(true);
+    const id = await run(() => invoke<string>("create_instance", { name: name.trim() || `${loaderName(loader)} ${version}`, loader, version }));
+    setBusy(false);
+    if (!id) return;
+    await refresh();
+    onCreated(id);
   }
 
   return (
-    <div className="page wide">
-      <header>
-        <h1>Instances</h1>
-        <p className="muted">Each instance has its own mods, worlds and settings. New instances start from your defaults in Settings.</p>
+    <Dialog title="New instance" onClose={onClose}>
+      <form className="stack" onSubmit={(e) => { e.preventDefault(); create(); }}>
+        <label className="field">Name
+          <input className="input" data-first value={name} onChange={(e) => setName(e.target.value)} placeholder={`${loaderName(loader)} ${version}`} maxLength={40} />
+        </label>
+        <div className="field">Loader
+          <div className="seg" role="group" aria-label="Loader">
+            <button type="button" className={loader === "fabric" ? "on" : ""} aria-pressed={loader === "fabric"} onClick={() => setLoader("fabric")}>Fabric</button>
+            <button type="button" className={loader === "vanilla" ? "on" : ""} aria-pressed={loader === "vanilla"} onClick={() => setLoader("vanilla")}>Vanilla</button>
+          </div>
+          <span className="muted small">{loader === "fabric" ? "Needed for mods." : "The plain game, without mods."}</span>
+        </div>
+        <label className="field">Minecraft version
+          <VersionSelect value={version} onChange={setVersion} />
+        </label>
+        <div className="row-between">
+          <button type="button" className="small-btn" onClick={onModpacks}><Package size={15} /> Use a modpack</button>
+          <button type="submit" className="small-btn primary" disabled={busy}>Create instance</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+export default function Instances({ onOpen, onDiscover }: { onOpen: (id: string) => void; onDiscover: (kind: Kind, target: string | null) => void }) {
+  const { instances, run, refresh } = useLibrary();
+  const { games } = useGames();
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<Sort>("played");
+  const [creating, setCreating] = useState(false);
+
+  const dragging = useFileDrop(async (paths) => {
+    const [path] = withExt(paths, ".zip", ".mrpack");
+    const id = await run(async () => {
+      if (!path) throw "Drop a .mrpack modpack or a .zip exported from Resurgence.";
+      return invoke<string>("import_instance", { path });
+    }, () => "Instance imported.");
+    if (id) refresh();
+  });
+
+  const q = query.trim().toLowerCase();
+  const shown = instances
+    .filter((i) => !q || i.name.toLowerCase().includes(q) || i.gameVersion.startsWith(q))
+    .sort((a, b) =>
+      sort === "name" ? a.name.localeCompare(b.name)
+      : sort === "version" ? b.gameVersion.localeCompare(a.gameVersion, "en", { numeric: true })
+      : (b.lastPlayed ?? 0) - (a.lastPlayed ?? 0));
+
+  return (
+    <div className="page">
+      <header className="row-between">
+        <div>
+          <h1>Instances</h1>
+          <p className="muted">Each one has its own version, mods, worlds and settings.</p>
+        </div>
+        <button className="small-btn primary" onClick={() => setCreating(true)}><Plus size={16} /> New instance</button>
       </header>
 
-      {note && <p className={note.kind === "error" ? "error" : "ok"}>{note.text}</p>}
+      <div className="row-between">
+        <label className="searchbox grow">
+          <Search size={16} />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search instances" aria-label="Search instances" />
+        </label>
+        <select className="select" aria-label="Sort by" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
+          <option value="played">Last played</option>
+          <option value="name">Name</option>
+          <option value="version">Game version</option>
+        </select>
+      </div>
 
-      <section className="panel stack">
-        <h2>New instance</h2>
-        <div className="row-between" style={{ justifyContent: "flex-start", gap: 12 }}>
-          <form className="searchbox grow" onSubmit={(e) => e.preventDefault()}>
-            <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Name" maxLength={40} />
-          </form>
-          <div className="seg" role="group" aria-label="Loader">
-            <button className={newLoader === "vanilla" ? "on" : ""} onClick={() => setNewLoader("vanilla")}>Vanilla</button>
-            <button className={newLoader === "fabric" ? "on" : ""} onClick={() => setNewLoader("fabric")}>Fabric</button>
-          </div>
-          <button className="small-btn" disabled={!newName.trim()} onClick={async () => {
-            const id = await act(() => invoke<string>("create_instance", { name: newName, loader: newLoader }), () => "Instance created.");
-            if (id) setNewName("");
-          }}>
-            <Plus size={14} /> Create
-          </button>
-        </div>
-      </section>
-
-      <ul className="list">
-        {list.map((i) => (
-          <li key={i.id}>
-            <div className="item">
-              <div className="grow">
-                <strong>{i.name}</strong>
-                <span className="tag">{i.loader === "fabric" ? "Fabric" : "Vanilla"}</span>
-                {i.active && <span className="badge">Active</span>}
-                <p className="muted small">{i.mods} mod{i.mods === 1 ? "" : "s"} · {i.customSettings ? "own settings" : "launcher defaults"}</p>
-              </div>
-              {!i.active && <button className="small-btn" onClick={() => act(() => invoke("set_active_instance", { id: i.id }))}>Use</button>}
-              <button className="icon-btn" aria-label={`Edit ${i.name}`} onClick={() => toggleOpen(i.id)}><SlidersHorizontal size={16} /></button>
-              <button className="icon-btn" aria-label={`Duplicate ${i.name}`} onClick={() => act(() => invoke<string>("duplicate_instance", { id: i.id }), () => "Instance duplicated.")}><Copy size={16} /></button>
-              <button className="icon-btn" aria-label={`Export ${i.name}`} onClick={() => act(() => invoke<string>("export_instance", { id: i.id }), (p) => `Exported to ${p}`)}><Upload size={16} /></button>
-              {confirmDel === i.id ? (
-                <button className="small-btn" onClick={async () => { setConfirmDel(null); if (open === i.id) setOpen(null); await act(() => invoke("delete_instance", { id: i.id }), () => "Instance deleted."); }}>
-                  Confirm delete
-                </button>
-              ) : (
-                <button className="icon-btn" aria-label={`Delete ${i.name}`} onClick={() => setConfirmDel(i.id)}><Trash2 size={16} /></button>
-              )}
+      <div className="inst-grid">
+        {shown.map((i) => (
+          <article key={i.id} className={i.active ? "inst-card glass sel" : "inst-card glass"}>
+            <button className="card-open" aria-label={`Open ${i.name}`} onClick={() => onOpen(i.id)} />
+            <div className="inst-top">
+              <InstanceIcon id={i.id} icon={i.icon} size={54} />
+              <PlayButton id={i.id} name={i.name} size="sm" />
             </div>
-
-            {open === i.id && cfg && (
-              <div className="inst-detail">
-                <div className="row-between" style={{ justifyContent: "flex-start", gap: 12 }}>
-                  <form className="searchbox grow" onSubmit={(e) => { e.preventDefault(); act(() => invoke("rename_instance", { id: i.id, name: nameDraft }), () => "Renamed."); }}>
-                    <input value={nameDraft} onChange={(e) => setNameDraft(e.target.value)} maxLength={40} aria-label="Instance name" />
-                    <button className="small-btn" type="submit" disabled={!nameDraft.trim() || nameDraft === i.name}>Rename</button>
-                  </form>
-                  <div className="seg" role="group" aria-label="Loader">
-                    {["vanilla", "fabric"].map((l) => (
-                      <button key={l} className={i.loader === l ? "on" : ""} onClick={() => act(() => invoke("set_instance_loader", { id: i.id, loader: l }))}>
-                        {l === "fabric" ? "Fabric" : "Vanilla"}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="seg" role="group" aria-label="Launch settings" style={{ justifySelf: "start" }}>
-                  <button className={draft === null ? "on" : ""} onClick={async () => { setDraft(null); await act(() => invoke("set_instance_settings", { id: i.id, values: null }), () => "This instance follows the launcher defaults."); }}>
-                    Launcher defaults
-                  </button>
-                  <button className={draft !== null ? "on" : ""} onClick={useCustom}>Own settings</button>
-                </div>
-
-                {draft !== null && (
-                  <>
-                    <LaunchForm value={draft} onChange={setDraft} />
-                    <div>
-                      <button className="small-btn" onClick={() => act(() => invoke("set_instance_settings", { id: i.id, values: draft }), () => "Settings saved.")}>
-                        Save settings
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-          </li>
+            <div>
+              <strong className="ellipsis">{i.name}</strong>
+              <p className="muted small ellipsis">{loaderName(i.loader)} {i.gameVersion}{i.loader !== "vanilla" && ` · ${plural(i.mods, "mod")}`}</p>
+              <p className="muted small ellipsis">
+                {games[i.id]?.phase === "preparing" ? progressText(games[i.id].progress) : games[i.id] ? "Running now" : lastPlayed(i.lastPlayed)}
+              </p>
+            </div>
+          </article>
         ))}
-      </ul>
+      </div>
+      {shown.length === 0 && <p className="muted">No instance matches “{query}”.</p>}
 
-      <p className="muted small">Export saves a .zip to your Desktop. Drop one onto this window to import it. Only import files from people you trust: mods inside can run code.</p>
+      <p className="muted small">Drop a .mrpack modpack or an exported .zip on this window to import it. Only import files from people you trust: mods can run code.</p>
 
-      {dragging && <div className="drop-overlay"><FileUp size={32} /> Drop an exported instance (.zip)</div>}
+      {creating && (
+        <NewInstance
+          onClose={() => setCreating(false)}
+          onCreated={(id) => { setCreating(false); onOpen(id); }}
+          onModpacks={() => { setCreating(false); onDiscover("modpack", null); }}
+        />
+      )}
+      {dragging && <div className="drop-overlay"><FileUp size={32} /> Drop to import</div>}
     </div>
   );
 }

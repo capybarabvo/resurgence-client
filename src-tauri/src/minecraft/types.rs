@@ -6,9 +6,13 @@ pub struct VersionManifest {
     pub versions: Vec<ManifestEntry>,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ManifestEntry {
     pub id: String,
     pub url: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub release_time: String,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -61,12 +65,40 @@ pub struct Artifact {
 #[derive(Deserialize, Debug, Clone)]
 pub struct LibDownloads {
     pub artifact: Option<Artifact>,
+    /// Up to 1.18 the native files are extra downloads of the same library.
+    #[serde(default)]
+    pub classifiers: HashMap<String, Artifact>,
 }
 #[derive(Deserialize, Debug, Clone)]
 pub struct Library {
     pub name: String,
     pub downloads: Option<LibDownloads>,
     pub rules: Option<Vec<Rule>>,
+    /// Operating system -> key in `classifiers`.
+    #[serde(default)]
+    pub natives: HashMap<String, String>,
+}
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct JavaVersion {
+    pub major_version: u32,
+}
+#[derive(Deserialize, Debug, Clone)]
+pub struct LogFile {
+    pub id: String,
+    pub url: String,
+    pub sha1: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+#[derive(Deserialize, Debug, Clone)]
+pub struct LogClient {
+    pub argument: String,
+    pub file: LogFile,
+}
+#[derive(Deserialize, Debug, Clone)]
+pub struct Logging {
+    pub client: Option<LogClient>,
 }
 #[derive(Deserialize, Debug, Clone)]
 pub struct Downloads {
@@ -90,6 +122,10 @@ pub struct VersionMeta {
     pub arguments: Arguments,
     #[serde(rename = "type")]
     pub version_type: String,
+    #[serde(default)]
+    pub java_version: Option<JavaVersion>,
+    #[serde(default)]
+    pub logging: Option<Logging>,
 }
 
 #[derive(Deserialize)]

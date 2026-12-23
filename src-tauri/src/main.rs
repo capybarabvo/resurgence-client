@@ -8,6 +8,7 @@ mod java;
 mod loaders;
 mod minecraft;
 mod mods;
+mod mrpack;
 mod options;
 mod packs;
 mod paths;
@@ -31,22 +32,60 @@ struct AppInfo {
 
 #[derive(serde::Serialize, Clone)]
 struct ProgressPayload {
+    /// Instance id, or "" for work that has no instance yet (a modpack being installed).
+    instance: String,
     stage: String,
     done: usize,
     total: usize,
 }
 
-fn game_dir() -> Result<PathBuf, String> {
-    let dirs = paths::Dirs::new()?;
-    instances::ensure_default(&dirs)?;
-    Ok(dirs.instance(&instances::active_id(&dirs)))
+#[derive(serde::Serialize, Clone)]
+struct ExitPayload {
+    instance: String,
+    code: Option<i32>,
+    /// The player pressed Stop, so a non-zero code is expected.
+    stopped: bool,
 }
 
+/// Folder and configuration of one instance.
+fn open_instance(id: &str) -> Result<(PathBuf, instance::InstanceConfig), String> {
+    let dir = instances::existing(&paths::Dirs::new()?, id)?;
+    let cfg = instance::load(&dir);
+    Ok((dir, cfg))
+}
+
+/// One client for the whole app: connections and TLS setup are reused.
 fn http() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c.clone());
+    }
+    let c = reqwest::Client::builder()
         .user_agent("ResurgenceClient/0.1")
+        .connect_timeout(std::time::Duration::from_secs(15))
         .build()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(CLIENT.get_or_init(|| c).clone())
+}
+
+/// Forwards progress to the window, at most once per percent so it never floods it.
+fn progress_to(app: &tauri::AppHandle, instance: &str) -> impl Fn(&str, usize, usize) + Send + Sync + 'static {
+    let app = app.clone();
+    let instance = instance.to_string();
+    let last = std::sync::Mutex::new((String::new(), usize::MAX));
+    move |stage: &str, done: usize, total: usize| {
+        let pct = if total > 0 { done * 100 / total } else { 0 };
+        if let Ok(mut l) = last.lock() {
+            if l.0 == stage && l.1 == pct {
+                return;
+            }
+            *l = (stage.to_string(), pct);
+        }
+        let _ = app.emit(
+            "launch-progress",
+            ProgressPayload { instance: instance.clone(), stage: stage.to_string(), done, total },
+        );
+    }
 }
 
 fn curseforge_key() -> Result<String, String> {
@@ -74,30 +113,27 @@ fn app_info() -> AppInfo {
     }
 }
 
-// ---- instance & loader ----------------------------------------------------
-
-#[tauri::command]
-fn get_instance() -> Result<instance::InstanceConfig, String> {
-    Ok(instance::load(&game_dir()?))
-}
-
-#[tauri::command]
-fn set_loader(loader: String) -> Result<(), String> {
-    if loader != "vanilla" && loader != "fabric" {
-        return Err("That loader is not supported yet".to_string());
-    }
-    let dir = game_dir()?;
-    let mut cfg = instance::load(&dir);
-    cfg.loader = loader;
-    cfg.loader_version = None;
-    instance::save(&dir, &cfg)
-}
-
 // ---- mods ------------------------------------------------------------------
 
 #[tauri::command]
-fn list_mods() -> Result<Vec<mods::InstalledMod>, String> {
-    mods::list(&game_dir()?)
+fn list_mods(instance: String) -> Result<Vec<mods::InstalledMod>, String> {
+    mods::list(&open_instance(&instance)?.0)
+}
+
+#[tauri::command]
+async fn check_mod_updates(instance: String) -> Result<Vec<mods::Update>, String> {
+    let (dir, cfg) = open_instance(&instance)?;
+    if cfg.loader == "vanilla" {
+        return Ok(vec![]);
+    }
+    mods::check_updates(&http()?, &dir, &cfg.game_version, &cfg.loader).await
+}
+
+#[tauri::command]
+async fn update_mods(instance: String) -> Result<usize, String> {
+    let (dir, cfg) = open_instance(&instance)?;
+    require_loader(&cfg)?;
+    mods::update_all(&http()?, &dir, &cfg.game_version, &cfg.loader).await
 }
 
 #[tauri::command]
@@ -114,48 +150,62 @@ fn set_curseforge_key(key: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn search_mods(source: String, query: String) -> Result<Vec<mods::ModHit>, String> {
-    let cfg = instance::load(&game_dir()?);
+async fn search_mods(instance: String, source: String, query: String, offset: u32) -> Result<Vec<mods::ModHit>, String> {
+    let (_, cfg) = open_instance(&instance)?;
     require_loader(&cfg)?;
     let http = http()?;
     match source.as_str() {
-        "modrinth" => mods::modrinth::search(&http, &query, target::MINECRAFT_VERSION, &cfg.loader).await,
+        "modrinth" => {
+            mods::modrinth::search(&http, "mod", &query, Some(&cfg.game_version), Some(&cfg.loader), offset).await
+        }
         "curseforge" => {
             let key = curseforge_key()?;
-            mods::curseforge::search(&http, &key, &query, target::MINECRAFT_VERSION, &cfg.loader).await
+            mods::curseforge::search(&http, &key, &query, &cfg.game_version, &cfg.loader, offset).await
         }
         _ => Err("Unknown source".to_string()),
     }
 }
 
 #[tauri::command]
-async fn install_mod(source: String, id: String) -> Result<Vec<String>, String> {
-    let dir = game_dir()?;
-    let cfg = instance::load(&dir);
+async fn install_mod(instance: String, source: String, id: String) -> Result<Vec<String>, String> {
+    let (dir, cfg) = open_instance(&instance)?;
     require_loader(&cfg)?;
     let key = if source == "curseforge" { Some(curseforge_key()?) } else { None };
-    mods::install(&http()?, &dir, &source, &id, target::MINECRAFT_VERSION, &cfg.loader, key.as_deref()).await
+    mods::install(&http()?, &dir, &source, &id, &cfg.game_version, &cfg.loader, key.as_deref()).await
 }
 
 #[tauri::command]
-async fn install_from_url(url: String) -> Result<String, String> {
-    mods::install_from_url(&http()?, &game_dir()?, url.trim()).await
+async fn install_from_url(instance: String, url: String) -> Result<String, String> {
+    mods::install_from_url(&http()?, &open_instance(&instance)?.0, url.trim()).await
 }
 
-#[tauri::command]
-fn install_from_paths(paths: Vec<String>) -> Result<Vec<String>, String> {
-    let dir = game_dir()?;
+#[tauri::command(async)]
+fn install_from_paths(instance: String, paths: Vec<String>) -> Result<Vec<String>, String> {
+    let (dir, _) = open_instance(&instance)?;
     paths.iter().map(|p| mods::add_local(&dir, std::path::Path::new(p))).collect()
 }
 
 #[tauri::command]
-fn toggle_mod(file: String, enabled: bool) -> Result<(), String> {
-    mods::set_enabled(&game_dir()?, &file, enabled)
+fn toggle_mod(instance: String, file: String, enabled: bool) -> Result<(), String> {
+    mods::set_enabled(&open_instance(&instance)?.0, &file, enabled)
 }
 
 #[tauri::command]
-fn remove_mod(file: String) -> Result<(), String> {
-    mods::remove(&game_dir()?, &file)
+fn remove_mod(instance: String, file: String) -> Result<(), String> {
+    mods::remove(&open_instance(&instance)?.0, &file)
+}
+
+// ---- modpacks ----------------------------------------------------------------
+
+#[tauri::command]
+async fn search_modpacks(query: String, offset: u32) -> Result<Vec<mods::ModHit>, String> {
+    mods::modrinth::search(&http()?, "modpack", &query, None, Some("fabric"), offset).await
+}
+
+/// Creates a new instance from a Modrinth modpack and returns its id.
+#[tauri::command]
+async fn install_modpack(app: tauri::AppHandle, id: String) -> Result<String, String> {
+    mrpack::install(&http()?, &paths::Dirs::new()?, &id, &progress_to(&app, "")).await
 }
 
 #[tauri::command]
@@ -170,13 +220,18 @@ fn open_url(url: String) -> Result<(), String> {
     if !ALLOWED.iter().any(|p| url.starts_with(p)) || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("That link is not allowed".to_string());
     }
+    open_with_system(url.as_ref())
+}
+
+/// Opens a link or folder. Callers must have checked what they pass.
+fn open_with_system(target: &std::ffi::OsStr) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let mut cmd = std::process::Command::new("explorer");
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("open");
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut cmd = std::process::Command::new("xdg-open");
-    cmd.arg(&url).spawn().map(|_| ()).map_err(|e| e.to_string())
+    cmd.arg(target).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 // ---- accounts ----------------------------------------------------------------
@@ -197,26 +252,6 @@ fn remove_account(uuid: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn has_client_id() -> Result<bool, String> {
-    Ok(settings::load(&paths::Dirs::new()?.root)
-        .ms_client_id
-        .map_or(false, |s| !s.is_empty()))
-}
-
-#[tauri::command]
-fn set_client_id(id: String) -> Result<(), String> {
-    let id = id.trim().to_string();
-    let valid = id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
-    if !valid {
-        return Err("That doesn't look like an application ID (it should look like 1234abcd-...).".to_string());
-    }
-    let root = paths::Dirs::new()?.root;
-    let mut s = settings::load(&root);
-    s.ms_client_id = Some(id);
-    settings::save(&root, &s)
-}
-
-#[tauri::command]
 async fn begin_login() -> Result<auth::DeviceCode, String> {
     auth::begin(&http()?).await
 }
@@ -234,6 +269,15 @@ async fn finish_login(
 #[tauri::command]
 fn cancel_login(state: tauri::State<'_, auth::LoginCancel>) {
     state.0.store(true, Ordering::SeqCst);
+}
+
+/// Skin of one of the signed-in accounts, used to draw its face.
+#[tauri::command]
+async fn account_skin(uuid: String) -> Result<String, String> {
+    if !auth::list().accounts.iter().any(|a| a.uuid == uuid) {
+        return Err("Unknown account".to_string());
+    }
+    skins::account_skin(&http()?, &uuid).await
 }
 
 // ---- skins -------------------------------------------------------------------
@@ -281,43 +325,45 @@ async fn apply_skin(id: String) -> Result<(), String> {
 // ---- resource packs -------------------------------------------------------------
 
 #[tauri::command]
-fn list_packs() -> Result<Vec<mods::InstalledMod>, String> {
-    packs::list(&game_dir()?)
+fn list_packs(instance: String) -> Result<Vec<mods::InstalledMod>, String> {
+    packs::list(&open_instance(&instance)?.0)
 }
 
 #[tauri::command]
-async fn search_packs(source: String, query: String) -> Result<Vec<mods::ModHit>, String> {
+async fn search_packs(instance: String, source: String, query: String, offset: u32) -> Result<Vec<mods::ModHit>, String> {
+    let (_, cfg) = open_instance(&instance)?;
     let http = http()?;
     match source.as_str() {
-        "modrinth" => mods::modrinth::search_packs(&http, &query, target::MINECRAFT_VERSION).await,
+        "modrinth" => mods::modrinth::search(&http, "resourcepack", &query, Some(&cfg.game_version), None, offset).await,
         "curseforge" => {
             let key = curseforge_key()?;
-            mods::curseforge::search_packs(&http, &key, &query, target::MINECRAFT_VERSION).await
+            mods::curseforge::search_packs(&http, &key, &query, &cfg.game_version, offset).await
         }
         _ => Err("Unknown source".to_string()),
     }
 }
 
 #[tauri::command]
-async fn install_pack(source: String, id: String) -> Result<String, String> {
+async fn install_pack(instance: String, source: String, id: String) -> Result<String, String> {
+    let (dir, cfg) = open_instance(&instance)?;
     let key = if source == "curseforge" { Some(curseforge_key()?) } else { None };
-    packs::install(&http()?, &game_dir()?, &source, &id, target::MINECRAFT_VERSION, key.as_deref()).await
+    packs::install(&http()?, &dir, &source, &id, &cfg.game_version, key.as_deref()).await
 }
 
 #[tauri::command]
-async fn install_pack_url(url: String) -> Result<String, String> {
-    packs::install_from_url(&http()?, &game_dir()?, url.trim()).await
+async fn install_pack_url(instance: String, url: String) -> Result<String, String> {
+    packs::install_from_url(&http()?, &open_instance(&instance)?.0, url.trim()).await
 }
 
-#[tauri::command]
-fn install_pack_paths(paths: Vec<String>) -> Result<Vec<String>, String> {
-    let dir = game_dir()?;
+#[tauri::command(async)]
+fn install_pack_paths(instance: String, paths: Vec<String>) -> Result<Vec<String>, String> {
+    let (dir, _) = open_instance(&instance)?;
     paths.iter().map(|p| packs::add_local(&dir, std::path::Path::new(p))).collect()
 }
 
 #[tauri::command]
-fn remove_pack(file: String) -> Result<(), String> {
-    packs::remove(&game_dir()?, &file)
+fn remove_pack(instance: String, file: String) -> Result<(), String> {
+    packs::remove(&open_instance(&instance)?.0, &file)
 }
 
 // ---- default instance settings ----------------------------------------------------
@@ -333,19 +379,32 @@ fn get_defaults() -> Result<instance::InstanceSettings, String> {
     Ok(settings::load(&paths::Dirs::new()?.root).defaults)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_defaults(values: instance::InstanceSettings) -> Result<(), String> {
     let root = paths::Dirs::new()?.root;
     let mut s = settings::load(&root);
     let clean = values.sanitized()?;
     if !clean.java_path.is_empty() {
-        java::check_java(&clean.java_path, target::JAVA_MAJOR as u32)?;
+        java::check_java(&clean.java_path, 8)?;
     }
     s.defaults = clean;
     settings::save(&root, &s)
 }
 
 #[tauri::command]
+fn get_minimize_on_play() -> Result<bool, String> {
+    Ok(settings::load(&paths::Dirs::new()?.root).minimize_on_play)
+}
+
+#[tauri::command]
+fn set_minimize_on_play(value: bool) -> Result<(), String> {
+    let root = paths::Dirs::new()?.root;
+    let mut s = settings::load(&root);
+    s.minimize_on_play = value;
+    settings::save(&root, &s)
+}
+
+#[tauri::command(async)]
 fn detect_java() -> Option<JavaInfo> {
     java::detect(target::JAVA_MAJOR as u32).map(|(path, major)| JavaInfo { path, major })
 }
@@ -367,7 +426,7 @@ fn set_game_options(values: std::collections::BTreeMap<String, String>) -> Resul
 }
 
 /// Writes the saved in-game defaults into instances that already have an options file.
-#[tauri::command]
+#[tauri::command(async)]
 fn apply_game_options() -> Result<usize, String> {
     let dirs = paths::Dirs::new()?;
     let map = settings::load(&dirs.root).game_options;
@@ -387,22 +446,23 @@ fn apply_game_options() -> Result<usize, String> {
 
 // ---- instances ---------------------------------------------------------------------
 
+/// Minecraft releases an instance can use, newest first.
 #[tauri::command]
+async fn list_game_versions() -> Result<Vec<String>, String> {
+    minecraft::launch::releases(&http()?).await
+}
+
+#[tauri::command(async)]
 fn list_instances() -> Result<Vec<instances::InstanceInfo>, String> {
     instances::list(&paths::Dirs::new()?)
 }
 
 #[tauri::command]
-fn get_active_instance() -> Result<Option<instances::InstanceInfo>, String> {
-    Ok(instances::list(&paths::Dirs::new()?)?.into_iter().find(|i| i.active))
+fn create_instance(name: String, loader: String, version: String) -> Result<String, String> {
+    instances::create(&paths::Dirs::new()?, &name, &loader, &version)
 }
 
-#[tauri::command]
-fn create_instance(name: String, loader: String) -> Result<String, String> {
-    instances::create(&paths::Dirs::new()?, &name, &loader)
-}
-
-#[tauri::command]
+#[tauri::command(async)]
 fn duplicate_instance(id: String) -> Result<String, String> {
     instances::duplicate(&paths::Dirs::new()?, &id)
 }
@@ -412,8 +472,11 @@ fn rename_instance(id: String, name: String) -> Result<(), String> {
     instances::rename(&paths::Dirs::new()?, &id, &name)
 }
 
-#[tauri::command]
-fn delete_instance(id: String) -> Result<(), String> {
+#[tauri::command(async)]
+fn delete_instance(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    if app.state::<perf::GameState>().0.lock().map_or(false, |g| g.contains_key(&id)) {
+        return Err("Stop the game before deleting this instance.".to_string());
+    }
     instances::delete(&paths::Dirs::new()?, &id)
 }
 
@@ -428,73 +491,173 @@ fn get_instance_config(id: String) -> Result<instance::InstanceConfig, String> {
 }
 
 #[tauri::command]
-fn set_instance_loader(id: String, loader: String) -> Result<(), String> {
-    instances::set_loader(&paths::Dirs::new()?, &id, &loader)
+fn set_instance_target(id: String, loader: String, version: String) -> Result<(), String> {
+    instances::set_target(&paths::Dirs::new()?, &id, &loader, &version)
 }
 
 #[tauri::command]
+fn set_instance_account(id: String, account: Option<String>) -> Result<(), String> {
+    instances::set_account(&paths::Dirs::new()?, &id, account)
+}
+
+#[tauri::command]
+fn open_instance_folder(id: String) -> Result<(), String> {
+    open_with_system(open_instance(&id)?.0.as_os_str())
+}
+
+/// The end of a log: the game's own, or everything Java printed (useful when it never started).
+#[tauri::command(async)]
+fn read_instance_log(id: String, kind: String) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const MAX: u64 = 200 * 1024;
+    let (dir, _) = open_instance(&id)?;
+    let path = if kind == "game" {
+        dir.join("logs").join("latest.log")
+    } else {
+        minecraft::launch::launch_log(&paths::Dirs::new()?.root, &id)
+    };
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Ok(String::new());
+    };
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(MAX))).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MAX).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tauri::command(async)]
 fn set_instance_settings(id: String, values: Option<instance::InstanceSettings>) -> Result<(), String> {
     instances::set_settings(&paths::Dirs::new()?, &id, values)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn export_instance(id: String) -> Result<String, String> {
     instances::export(&paths::Dirs::new()?, &id)
 }
 
+/// Accepts a Resurgence export (.zip) or a Modrinth modpack (.mrpack).
 #[tauri::command]
-fn import_instance(path: String) -> Result<String, String> {
-    instances::import(&paths::Dirs::new()?, std::path::Path::new(&path))
+async fn import_instance(app: tauri::AppHandle, path: String) -> Result<String, String> {
+    let path = PathBuf::from(path);
+    let dirs = paths::Dirs::new()?;
+    if mrpack::is_pack(&path) {
+        return mrpack::import(&http()?, &dirs, &path, None, &progress_to(&app, "")).await;
+    }
+    tokio::task::spawn_blocking(move || instances::import(&dirs, &path)).await.map_err(|e| e.to_string())?
 }
 
 // ---- performance ---------------------------------------------------------------------
 
-#[tauri::command]
-fn get_performance(
-    game: tauri::State<'_, perf::GameState>,
-    sys: tauri::State<'_, perf::PerfState>,
-) -> Result<perf::Perf, String> {
-    let pid = game.0.lock().map_err(|_| "busy".to_string())?.clone();
+#[tauri::command(async)]
+fn get_performance(app: tauri::AppHandle) -> Result<perf::Perf, String> {
+    let games: Vec<(String, u32)> = app
+        .state::<perf::GameState>()
+        .0
+        .lock()
+        .map_err(|_| "busy".to_string())?
+        .iter()
+        .filter_map(|(id, g)| g.pid.map(|p| (id.clone(), p)))
+        .collect();
+    let sys = app.state::<perf::PerfState>();
     let mut system = sys.0.lock().map_err(|_| "busy".to_string())?;
-    Ok(perf::sample(&mut system, pid))
+    Ok(perf::sample(&mut system, &games))
 }
 
 // ---- launching ---------------------------------------------------------------
 
+/// Instance id -> is it already running (true) or still preparing (false)?
 #[tauri::command]
-async fn launch_game(app: tauri::AppHandle, state: tauri::State<'_, perf::GameState>) -> Result<(), String> {
-    let cfg = instance::load(&game_dir()?);
-    let defaults = settings::load(&paths::Dirs::new()?.root).defaults;
-    let inst = instance::effective(&cfg, &defaults);
+fn running_games(games: tauri::State<'_, perf::GameState>) -> std::collections::HashMap<String, bool> {
+    games
+        .0
+        .lock()
+        .map(|g| g.iter().map(|(id, x)| (id.clone(), x.pid.is_some())).collect())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn stop_game(games: tauri::State<'_, perf::GameState>, id: String) {
+    if let Some(g) = games.0.lock().ok().as_ref().and_then(|g| g.get(&id)) {
+        g.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+async fn start(app: &tauri::AppHandle, id: &str) -> Result<std::process::Child, String> {
+    let (_, cfg) = open_instance(id)?;
+    let http = http()?;
     // Signed-in account if there is one; development builds fall back to an offline test profile.
-    let session = auth::active_session(&http()?).await?;
+    let session = auth::session(&http, cfg.account.as_deref()).await?;
     if session.is_none() && !cfg!(debug_assertions) {
         return Err("Sign in with Microsoft to play.".to_string());
     }
-    let emitter = app.clone();
-    let progress = move |stage: &str, done: usize, total: usize| {
-        let _ = emitter.emit(
-            "launch-progress",
-            ProgressPayload { stage: stage.to_string(), done, total },
-        );
-    };
-    // Your own Java setting, or the Java on this PC, or a Java 21 the launcher downloads once.
-    let java = if inst.java_path.trim().is_empty() {
-        java::ensure(target::JAVA_MAJOR as u32, &http()?, &progress).await?
-    } else {
-        java::check_java(&inst.java_path, target::JAVA_MAJOR as u32)?;
-        inst.java_path.clone()
-    };
-    let mut child = minecraft::launch::launch(&progress, target::MINECRAFT_VERSION, &java, session, &inst).await?;
-    if let Ok(mut g) = state.0.lock() {
-        *g = Some(child.id());
+    minecraft::launch::launch(&http, &progress_to(app, id), id, session).await
+}
+
+async fn wait_for_stop(stop: &std::sync::atomic::AtomicBool) {
+    while !stop.load(Ordering::SeqCst) {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
-    std::thread::spawn(move || {
-        let code = child.wait().ok().and_then(|s| s.code());
-        if let Ok(mut g) = app.state::<perf::GameState>().0.lock() {
-            *g = None;
+}
+
+#[tauri::command]
+async fn launch_game(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let stop = {
+        let state = app.state::<perf::GameState>();
+        let mut games = state.0.lock().map_err(|_| "busy".to_string())?;
+        if games.contains_key(&id) {
+            return Err("This instance is already running.".to_string());
         }
-        let _ = app.emit("game-exited", code);
+        games.entry(id.clone()).or_default().stop.clone()
+    };
+    let started = tokio::select! {
+        r = start(&app, &id) => r,
+        _ = wait_for_stop(&stop) => Err("Launch cancelled.".to_string()),
+    };
+    let mut child = match started {
+        Ok(c) => c,
+        Err(e) => {
+            if let Ok(mut g) = app.state::<perf::GameState>().0.lock() {
+                g.remove(&id);
+            }
+            return Err(e);
+        }
+    };
+    if let Ok(mut g) = app.state::<perf::GameState>().0.lock() {
+        g.entry(id.clone()).or_default().pid = Some(child.id());
+    }
+
+    let (dir, _) = open_instance(&id)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let _ = instance::update(&dir, |c| c.last_played = Some(now));
+    let minimized = settings::load(&paths::Dirs::new()?.root).minimize_on_play;
+    if let (true, Some(w)) = (minimized, app.get_webview_window("main")) {
+        let _ = w.minimize();
+    }
+
+    std::thread::spawn(move || {
+        let began = std::time::Instant::now();
+        let mut killed = false;
+        let code = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.code(),
+                Ok(None) => {}
+                Err(_) => break None,
+            }
+            if !killed && stop.load(Ordering::SeqCst) {
+                killed = child.kill().is_ok();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        };
+        let _ = instance::update(&dir, |c| c.play_secs += began.elapsed().as_secs());
+        let last = app.state::<perf::GameState>().0.lock().map_or(true, |mut g| {
+            g.remove(&id);
+            g.is_empty()
+        });
+        if let (true, true, Some(w)) = (minimized, last, app.get_webview_window("main")) {
+            let _ = w.unminimize();
+        }
+        let _ = app.emit("game-exited", ExitPayload { instance: id, code, stopped: killed });
     });
     Ok(())
 }
@@ -506,9 +669,11 @@ fn main() {
         .manage(perf::PerfState::new())
         .invoke_handler(tauri::generate_handler![
             app_info,
-            get_instance,
-            set_loader,
             list_mods,
+            check_mod_updates,
+            update_mods,
+            search_modpacks,
+            install_modpack,
             has_curseforge_key,
             set_curseforge_key,
             search_mods,
@@ -519,10 +684,9 @@ fn main() {
             remove_mod,
             open_url,
             list_accounts,
+            account_skin,
             set_active_account,
             remove_account,
-            has_client_id,
-            set_client_id,
             begin_login,
             finish_login,
             cancel_login,
@@ -543,22 +707,29 @@ fn main() {
             get_defaults,
             set_defaults,
             detect_java,
+            get_minimize_on_play,
+            set_minimize_on_play,
             get_game_options,
             set_game_options,
             apply_game_options,
             list_instances,
-            get_active_instance,
+            list_game_versions,
             create_instance,
             duplicate_instance,
             rename_instance,
             delete_instance,
             set_active_instance,
             get_instance_config,
-            set_instance_loader,
+            set_instance_target,
+            set_instance_account,
+            open_instance_folder,
+            read_instance_log,
             set_instance_settings,
             export_instance,
             import_instance,
             get_performance,
+            running_games,
+            stop_game,
             launch_game
         ])
         .run(tauri::generate_context!())

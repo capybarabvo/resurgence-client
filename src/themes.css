@@ -1,0 +1,242 @@
+/* ===== Themes =====
+   Every colour, corner and edge the app uses is a variable from this file. A theme is a
+   style (data-style) in a mode (data-theme); components never need to know which is on.
+   Order matters: base, glass, blocks, accents, the user's own colours, high contrast. */
+:root {
+  --font-display: "Bricolage Grotesque Variable", system-ui, sans-serif;
+  --font-body: "Manrope Variable", system-ui, sans-serif;
+  /* Every radius is multiplied by this: 1 is round, 0 is square. */
+  --round: 1;
+  --r-lg: calc(26px * var(--round));
+  --r-md: calc(20px * var(--round));
+  --r-sm: calc(13px * var(--round));
+  --sun: radial-gradient(circle, color-mix(in srgb, var(--accent-1) 96%, #fff) 0 27%, color-mix(in srgb, var(--accent-1) 42%, transparent) 28%, transparent 70%);
+  --side: 236px;
+  --focus: 2px;
+  --bad-fill: #c93a42;
+  --backdrop: rgba(4, 11, 20, 0.55);
+
+  --edge: inset 0 1px 0 var(--rim-low), inset 0 0 0 1px var(--line);
+  --edge-btn: var(--edge);
+  --edge-slab: var(--shadow), inset 0 1px 1px var(--rim), inset 1px 0 1px var(--rim-low), inset 0 -1px 1px var(--rim-low), inset 0 0 22px var(--rim-low);
+  --edge-dialog: var(--shadow), inset 0 1px 1px var(--rim), inset 0 0 0 1px var(--line);
+  --edge-accent: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  --edge-play: inset 0 1px 0 rgba(255, 255, 255, 0.5), inset 0 -6px 12px -6px rgba(255, 255, 255, 0.35);
+  --edge-play-lg: 0 12px 30px color-mix(in srgb, var(--accent-2) 36%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.5), inset 0 -8px 16px -8px rgba(255, 255, 255, 0.4);
+}
+
+/* ===== Liquid glass =====
+   One landscape at dusk (or morning) sits behind everything; every surface is a slab of
+   glass over it. Real blur and refraction are reserved for the sidebar and the dock.
+   Everything else is a plain translucent fill with a lit rim, which costs nothing to draw. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --sky: linear-gradient(180deg, #0b1522 0%, #15283d 34%, #2f4a66 60%, #74667a 78%, color-mix(in srgb, var(--accent-1) 62%, #6b5a6c) 100%);
+  --far: #2b4059;
+  --mid: #17283b;
+  --near: #0a131e;
+  --veil: rgba(9, 17, 28, 0.56);
+  --glass: rgba(24, 40, 59, 0.58);
+  --glass-hover: rgba(37, 57, 81, 0.68);
+  --glass-solid: #16273a;
+  --slab: rgba(15, 28, 44, 0.42);
+  --inset: rgba(6, 14, 24, 0.42);
+  --fill: rgba(196, 220, 245, 0.11);
+  --fill-hover: rgba(196, 220, 245, 0.18);
+  --selected: rgba(206, 226, 247, 0.17);
+  --line: rgba(196, 220, 245, 0.11);
+  --rim: rgba(224, 238, 255, 0.32);
+  --rim-low: rgba(224, 238, 255, 0.09);
+  --text: #f0f5fa;
+  --muted: #a9bacb;
+  --shadow: 0 18px 44px rgba(3, 9, 17, 0.42);
+  --mix-ink: #ffffff;
+  --good: #58c993;
+  --on-good: #04170d;
+  --bad: #ff7b7f;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --sky: linear-gradient(180deg, #8fbbe0 0%, #b9d6ec 38%, #e6ebe9 66%, color-mix(in srgb, var(--accent-1) 38%, #fbeedd) 100%);
+  --far: #9db9c9;
+  --mid: #7c9fae;
+  --near: #567c86;
+  --veil: rgba(232, 240, 247, 0.62);
+  --glass: rgba(255, 255, 255, 0.62);
+  --glass-hover: rgba(255, 255, 255, 0.82);
+  --glass-solid: #f3f8fc;
+  --slab: rgba(246, 251, 255, 0.5);
+  --inset: rgba(255, 255, 255, 0.6);
+  --fill: rgba(22, 50, 78, 0.08);
+  --fill-hover: rgba(22, 50, 78, 0.14);
+  --selected: rgba(255, 255, 255, 0.8);
+  --line: rgba(22, 50, 78, 0.12);
+  --rim: rgba(255, 255, 255, 0.95);
+  --rim-low: rgba(255, 255, 255, 0.5);
+  --text: #0f2031;
+  --muted: #43586c;
+  --shadow: 0 16px 38px rgba(40, 74, 104, 0.2);
+  --mix-ink: #000000;
+  --good: #14734a;
+  --on-good: #ffffff;
+  --bad: #b3232c;
+}
+
+/* ===== Blocks =====
+   Square corners and two-tone bevels, like the game's own menus. Drawn with plain CSS:
+   no Mojang textures or fonts. Nothing is blurred, so it is also the lightest style. */
+:root[data-style="blocks"] {
+  --round: 0;
+  --edge: inset 2px 2px 0 var(--bevel-hi), inset -2px -2px 0 var(--bevel-lo), 0 0 0 2px var(--outline);
+  --edge-slab: var(--edge);
+  --edge-dialog: var(--edge);
+  --edge-accent: inset 2px 2px 0 rgba(255, 255, 255, 0.4), inset -2px -2px 0 rgba(0, 0, 0, 0.28), 0 0 0 2px var(--outline);
+  --edge-play: var(--edge-accent);
+  --edge-play-lg: inset 3px 3px 0 rgba(255, 255, 255, 0.4), inset -3px -3px 0 rgba(0, 0, 0, 0.28), 0 0 0 3px var(--outline);
+}
+
+:root[data-style="blocks"][data-theme="dark"] {
+  --sun: linear-gradient(#dfe6ee, #dfe6ee) center / 46% 46% no-repeat;
+  --sky: linear-gradient(180deg, #070a14 0%, #101a33 55%, #26365a 100%);
+  --far: #24344a;
+  --mid: #263a26;
+  --near: #18240f;
+  --veil: rgba(16, 16, 16, 0.6);
+  --glass: rgba(49, 49, 49, 0.95);
+  --glass-hover: #3f3f3f;
+  --glass-solid: #313131;
+  --slab: #2b2b2b;
+  --inset: #1d1d1d;
+  --fill: #474747;
+  --fill-hover: #585858;
+  --selected: #545454;
+  --line: #1d1d1d;
+  --rim: #6a6a6a;
+  --rim-low: rgba(255, 255, 255, 0.12);
+  --text: #f4f4f4;
+  --muted: #bdbdbd;
+  --shadow: 0 0 0 2px var(--outline);
+  --bad: #ff9ea1;
+  --good: #6cd8a3;
+  --bevel-hi: rgba(255, 255, 255, 0.17);
+  --bevel-lo: rgba(0, 0, 0, 0.36);
+  --outline: #0c0c0c;
+}
+
+:root[data-style="blocks"][data-theme="light"] {
+  --sun: linear-gradient(#fff3a6, #fff3a6) center / 46% 46% no-repeat;
+  --sky: linear-gradient(180deg, #7aa5fb 0%, #a9c6fd 60%, #d3e2fe 100%);
+  --far: #8db38a;
+  --mid: #6d9d4f;
+  --near: #557f3a;
+  --veil: rgba(214, 222, 232, 0.5);
+  --glass: rgba(198, 198, 198, 0.96);
+  --glass-hover: #d6d6d6;
+  --glass-solid: #c6c6c6;
+  --slab: #c6c6c6;
+  --inset: #dadada;
+  --fill: #b4b4b4;
+  --fill-hover: #a6a6a6;
+  --selected: #eeeeee;
+  --line: #979797;
+  --rim: #ffffff;
+  --rim-low: rgba(255, 255, 255, 0.6);
+  --text: #1c1c1c;
+  --muted: #3f3f3f;
+  --shadow: 0 0 0 2px var(--outline);
+  --good: #0a492a;
+  --bad: #85141b;
+  --bevel-hi: rgba(255, 255, 255, 0.75);
+  --bevel-lo: rgba(0, 0, 0, 0.3);
+  --outline: #2a2a2a;
+}
+
+/* ===== Accents ===== */
+:root, [data-swatch="ember"] { --accent-1: #ff9a5c; --accent-2: #ff6f6b; --on-accent: #2a0f06; }
+:root[data-accent="blue"], [data-swatch="blue"] { --accent-1: #6cc0ff; --accent-2: #4a9bff; --on-accent: #04182e; }
+:root[data-accent="green"], [data-swatch="green"] { --accent-1: #6be3a4; --accent-2: #35c480; --on-accent: #052013; }
+:root[data-accent="violet"], [data-swatch="violet"] { --accent-1: #c3a5ff; --accent-2: #9d80ff; --on-accent: #180b3a; }
+/* theme.ts sets --user-accent and an --on-accent that stays readable on it. */
+:root[data-user-accent] { --accent-1: var(--user-accent); --accent-2: color-mix(in srgb, var(--user-accent) 84%, #000); }
+
+:root, [data-swatch] { --accent-grad: linear-gradient(120deg, var(--accent-1), var(--accent-2)); }
+:root[data-theme="dark"] { --accent-ink: color-mix(in srgb, var(--accent-1) 78%, var(--mix-ink)); }
+:root[data-theme="light"] { --accent-ink: color-mix(in srgb, var(--accent-2) 50%, #000); }
+:root[data-style="blocks"][data-theme="light"] { --accent-ink: color-mix(in srgb, var(--accent-2) 36%, #000); }
+.swatch { background: var(--accent-grad); }
+
+/* ===== The user's own background and text =====
+   Two colours are enough: every surface is mixed from them. */
+:root[data-theme][data-user-text] {
+  --text: var(--user-text);
+  --muted: color-mix(in srgb, var(--user-text) 76%, var(--glass-solid));
+}
+:root[data-theme][data-user-bg] {
+  --sky: linear-gradient(180deg, color-mix(in srgb, var(--user-bg) 82%, #000) 0%, var(--user-bg) 50%, color-mix(in srgb, var(--accent-1) 34%, var(--user-bg)) 100%);
+  --far: color-mix(in srgb, var(--user-bg) 82%, var(--text));
+  --mid: color-mix(in srgb, var(--user-bg) 91%, var(--text));
+  --near: color-mix(in srgb, var(--user-bg) 88%, #000);
+  --veil: color-mix(in srgb, var(--user-bg) 60%, transparent);
+  --glass-solid: var(--user-bg);
+  --glass: color-mix(in srgb, color-mix(in srgb, var(--user-bg) 94%, var(--text)) 72%, transparent);
+  --glass-hover: color-mix(in srgb, color-mix(in srgb, var(--user-bg) 87%, var(--text)) 84%, transparent);
+  --slab: color-mix(in srgb, var(--user-bg) 50%, transparent);
+  --inset: color-mix(in srgb, var(--user-bg) 65%, transparent);
+  --fill: color-mix(in srgb, var(--text) 10%, transparent);
+  --fill-hover: color-mix(in srgb, var(--text) 17%, transparent);
+  --selected: color-mix(in srgb, var(--text) 16%, transparent);
+  --line: color-mix(in srgb, var(--text) 13%, transparent);
+  --muted: color-mix(in srgb, var(--text) 76%, var(--user-bg));
+}
+
+/* ===== High contrast =====
+   theme.ts leaves the user's background and text out while this is on. */
+:root[data-theme][data-contrast="high"] {
+  --focus: 3px;
+  --rim: transparent;
+  --rim-low: transparent;
+  --shadow: 0 0 0 1px var(--line);
+}
+:root[data-theme="dark"][data-contrast="high"] {
+  --sky: #000000;
+  --far: #1c1c1c;
+  --mid: #121212;
+  --near: #0a0a0a;
+  --veil: #000000;
+  --glass: #0b0b0b;
+  --glass-hover: #262626;
+  --glass-solid: #0b0b0b;
+  --slab: #0b0b0b;
+  --inset: #000000;
+  --fill: #242424;
+  --fill-hover: #3a3a3a;
+  --selected: #404040;
+  --line: #9a9a9a;
+  --outline: #9a9a9a;
+  --text: #ffffff;
+  --muted: #e2e2e2;
+  --good: #7df0b5;
+  --bad: #ffa3a6;
+}
+:root[data-theme="light"][data-contrast="high"] {
+  --sky: #ffffff;
+  --far: #dcdcdc;
+  --mid: #c8c8c8;
+  --near: #b4b4b4;
+  --veil: #ffffff;
+  --glass: #ffffff;
+  --glass-hover: #e4e4e4;
+  --glass-solid: #ffffff;
+  --slab: #ffffff;
+  --inset: #ffffff;
+  --fill: #ebebeb;
+  --fill-hover: #d6d6d6;
+  --selected: #cfcfcf;
+  --line: #595959;
+  --outline: #595959;
+  --text: #000000;
+  --muted: #262626;
+  --good: #0a4a2b;
+  --bad: #8a0f18;
+}

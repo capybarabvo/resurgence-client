@@ -8,7 +8,7 @@ use std::path::Path;
 pub struct Settings {
     #[serde(default)]
     pub curseforge_key: Option<String>,
-    /// Azure application (client) ID used for Microsoft sign-in. Not a secret.
+    /// Azure application (client) ID that replaces the built-in one. Not a secret.
     #[serde(default)]
     pub ms_client_id: Option<String>,
     /// Starting launch settings for every instance.
@@ -20,6 +20,9 @@ pub struct Settings {
     /// Folder id of the instance the launcher currently uses.
     #[serde(default)]
     pub active_instance: Option<String>,
+    /// Minimize the launcher while a game runs, so its window uses almost nothing.
+    #[serde(default)]
+    pub minimize_on_play: bool,
 }
 
 pub fn load(root: &Path) -> Settings {
@@ -32,5 +35,5 @@ pub fn load(root: &Path) -> Settings {
 pub fn save(root: &Path, s: &Settings) -> Result<(), String> {
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-    std::fs::write(root.join("settings.json"), text).map_err(|e| e.to_string())
+    crate::paths::write_atomic(&root.join("settings.json"), &text)
 }

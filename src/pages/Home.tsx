@@ -1,64 +1,75 @@
-import { Play } from "lucide-react";
-import Scene from "../components/Scene";
-import type { AppInfo } from "../lib/api";
-import type { Launcher } from "../lib/useLauncher";
+import { Boxes, Compass } from "lucide-react";
+import type { PageId } from "../components/Sidebar";
+import { InstanceIcon } from "../components/Icons";
+import PlayButton from "../components/PlayButton";
+import { useGames, useLibrary } from "../lib/library";
+import { lastPlayed, loaderName, playTime, progressPct, progressText } from "../lib/format";
 
-function stageText(p: { stage: string; done: number; total: number }) {
-  if (p.stage.includes("Java")) return `${p.stage} · ${p.done}%`;
-  return `${p.stage}${p.total > 1 ? ` · ${p.done}/${p.total}` : ""}`;
-}
+export default function Home({ onOpen, onNavigate }: { onOpen: (id: string) => void; onNavigate: (p: PageId) => void }) {
+  const { instances, active, account, accounts } = useLibrary();
+  const game = useGames().games[active?.id ?? ""];
+  const recent = instances
+    .filter((i) => i.id !== active?.id)
+    .sort((a, b) => (b.lastPlayed ?? 0) - (a.lastPlayed ?? 0))
+    .slice(0, 4);
+  if (!active) return null;
 
-export default function Home({ info, launcher, accountName, instanceName }: { info: AppInfo; launcher: Launcher; accountName: string | null; instanceName: string | null }) {
-  const { phase, progress, message, play } = launcher;
-  const busy = phase === "preparing" || phase === "running";
-  const pct = progress && progress.total > 0 ? (progress.done / progress.total) * 100 : 0;
-  const label = phase === "preparing" ? "Preparing" : phase === "running" ? "Running" : "Play";
+  const own = accounts.find((a) => a.uuid === active.account);
+  const player = own ?? account;
+  const time = playTime(active.playSecs);
 
   return (
     <div className="page home">
       <section className="hero">
-        <Scene />
-        <div className="hero-body">
-          <h1>Ready when you are.</h1>
-          <p className="muted">Minecraft {info.minecraft} · Java {info.javaMajor}{instanceName ? ` · ${instanceName}` : ""}</p>
-
-          <div className="play-row">
-            <button className="play" disabled={busy} onClick={play}>
-              <Play size={20} fill="currentColor" />
-              {label}
-            </button>
-            <span className="muted small">
-              {phase === "preparing" && progress
-                ? stageText(progress)
-                : phase === "preparing"
-                ? "Getting things ready…"
-                : phase === "running"
-                ? "Game is running."
-                : import.meta.env.DEV && !accountName
-                ? "Developer test mode: offline, single-player only."
-                : ""}
-            </span>
-          </div>
-
-          {phase === "preparing" && (
-            <div className="bar" role="progressbar" aria-valuenow={Math.round(pct)}>
-              <div className="bar-fill" style={{ width: `${pct}%` }} />
-            </div>
-          )}
-          {phase === "error" && <p className="error">{message}</p>}
+        <InstanceIcon id={active.id} icon={active.icon} size={76} />
+        <button className="hero-title" onClick={() => onOpen(active.id)}><h1>{active.name}</h1></button>
+        <p className="hero-meta">
+          {loaderName(active.loader)} {active.gameVersion} · {lastPlayed(active.lastPlayed)}{time && ` · ${time} in total`}
+        </p>
+        <div className="play-row">
+          <PlayButton id={active.id} name={active.name} size="lg" />
+          <span className="hero-meta small" role="status">
+            {game?.phase === "preparing" ? progressText(game.progress)
+              : game ? "The game is running."
+              : player ? `Playing as ${player.name}`
+              : import.meta.env.DEV ? "Developer test mode: offline, single-player only."
+              : ""}
+          </span>
         </div>
+        {game?.phase === "preparing" && (
+          <div className="bar" role="progressbar" aria-label="Preparing the game" aria-valuenow={Math.round(progressPct(game.progress))}>
+            <div className="bar-fill" style={{ transform: `scaleX(${progressPct(game.progress) / 100})` }} />
+          </div>
+        )}
+        {!player && <button className="small-btn" onClick={() => onNavigate("accounts")}>Sign in with Microsoft</button>}
       </section>
 
-      <div className="two-col">
-        <section className="panel">
-          <h2>Account</h2>
-          <p className="muted">{accountName ? `Signed in as ${accountName}.` : "No account yet. Open Accounts to sign in with Microsoft."}</p>
-        </section>
-        <section className="panel">
-          <h2>Recent activity</h2>
-          <p className="muted">Nothing played yet. Your sessions will show up here.</p>
-        </section>
-      </div>
+      <section className="group">
+        <h2>{recent.length ? "Jump back in" : "Get started"}</h2>
+        <div className="recent">
+          {recent.map((i) => (
+            <article key={i.id} className="recent-card glass">
+              <button className="card-open" aria-label={`Open ${i.name}`} onClick={() => onOpen(i.id)} />
+              <InstanceIcon id={i.id} icon={i.icon} size={44} />
+              <div className="grow">
+                <strong className="ellipsis">{i.name}</strong>
+                <span className="muted small ellipsis">{loaderName(i.loader)} {i.gameVersion}</span>
+              </div>
+              <PlayButton id={i.id} name={i.name} size="sm" />
+            </article>
+          ))}
+          {recent.length === 0 && (
+            <>
+              <button className="recent-card glass" onClick={() => onNavigate("instances")}>
+                <Boxes size={22} /><span className="grow"><strong>Create another instance</strong><span className="muted small">Its own version, mods and worlds</span></span>
+              </button>
+              <button className="recent-card glass" onClick={() => onNavigate("discover")}>
+                <Compass size={22} /><span className="grow"><strong>Find mods and modpacks</strong><span className="muted small">From Modrinth and CurseForge</span></span>
+              </button>
+            </>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

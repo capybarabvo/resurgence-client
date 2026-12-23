@@ -7,12 +7,16 @@ use crate::paths::Dirs;
 use crate::settings;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const SCOPE: &str = "XboxLive.signin offline_access";
 const MS_BASE: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0";
+/// Resurgence's own Azure application, approved by Mojang. Public by design, not a secret.
+const CLIENT_ID: &str = "cf805a8d-3dfa-461d-a35c-a1c55f8ca078";
 const KEY_SERVICE: &str = "ResurgenceClient";
 const CHUNK: usize = 1000;
 
@@ -56,6 +60,7 @@ pub struct DeviceCode {
     pub interval: u64,
 }
 
+#[derive(Clone)]
 pub struct Session {
     pub name: String,
     pub uuid: String,
@@ -81,7 +86,7 @@ fn save_store(s: &Store) -> Result<(), String> {
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir).map_err(es)?;
     }
-    std::fs::write(p, serde_json::to_string_pretty(s).map_err(es)?).map_err(es)
+    crate::paths::write_atomic(&p, &serde_json::to_string_pretty(s).map_err(es)?)
 }
 
 pub fn list() -> AccountList {
@@ -105,7 +110,17 @@ pub fn remove(uuid: &str) -> Result<(), String> {
         s.active = s.accounts.first().map(|a| a.uuid.clone());
     }
     delete_secret(uuid);
+    sessions().remove(uuid);
     save_store(&s)
+}
+
+/// Minecraft sessions last a day. Keeping them in memory (never on disk) makes switching
+/// accounts and starting a second game instant instead of signing in from scratch.
+const SESSION_LIFE: Duration = Duration::from_secs(12 * 3600);
+
+fn sessions() -> std::sync::MutexGuard<'static, HashMap<String, (Session, Instant)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Session, Instant)>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 // ---- refresh token in the OS credential store ---------------------------------------
@@ -167,11 +182,12 @@ fn field(v: &Value, k: &str) -> Result<String, String> {
         .ok_or_else(|| format!("Unexpected response (missing {k})"))
 }
 
+/// `msClientId` in settings.json replaces the built-in one, for forks of the launcher.
 fn client_id() -> Result<String, String> {
-    settings::load(&Dirs::new()?.root)
+    Ok(settings::load(&Dirs::new()?.root)
         .ms_client_id
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Add your Microsoft application ID first".to_string())
+        .unwrap_or_else(|| CLIENT_ID.to_string()))
 }
 
 async fn post_json(http: &reqwest::Client, url: &str, body: &Value) -> Result<Value, String> {
@@ -323,25 +339,37 @@ pub async fn finish(
 }
 
 async fn complete(http: &reqwest::Client, ms_access: &str, ms_refresh: &str) -> Result<Account, String> {
-    let (_mc, uuid, name) = mc_session(http, ms_access).await?;
+    let (token, uuid, name) = mc_session(http, ms_access).await?;
     set_secret(&uuid, ms_refresh)?;
     let mut store = load_store();
-    store.accounts.retain(|a| a.uuid != uuid);
-    let account = Account { uuid: uuid.clone(), name };
-    store.accounts.push(account.clone());
+    let account = Account { uuid: uuid.clone(), name: name.clone() };
+    // Signing in again keeps the account's place in the list.
+    match store.accounts.iter_mut().find(|a| a.uuid == uuid) {
+        Some(a) => *a = account.clone(),
+        None => store.accounts.push(account.clone()),
+    }
+    sessions().insert(uuid.clone(), (Session { name, uuid: uuid.clone(), access_token: token }, Instant::now()));
     store.active = Some(uuid);
     save_store(&store)?;
     Ok(account)
 }
 
-/// A fresh Minecraft session for the active account, or None when nobody is signed in.
-pub async fn active_session(http: &reqwest::Client) -> Result<Option<Session>, String> {
+/// A Minecraft session for `wanted` (an instance's own account) or else the active account.
+/// None when nobody is signed in.
+pub async fn session(http: &reqwest::Client, wanted: Option<&str>) -> Result<Option<Session>, String> {
     let store = load_store();
-    let Some(uuid) = store.active.clone() else {
+    let known = |id: &str| store.accounts.iter().any(|a| a.uuid == id);
+    let Some(uuid) = wanted
+        .filter(|w| known(w))
+        .map(String::from)
+        .or_else(|| store.active.clone().filter(|a| known(a)))
+    else {
         return Ok(None);
     };
-    if !store.accounts.iter().any(|a| a.uuid == uuid) {
-        return Ok(None);
+    if let Some((s, at)) = sessions().get(&uuid) {
+        if at.elapsed() < SESSION_LIFE {
+            return Ok(Some(s.clone()));
+        }
     }
     let refresh = get_secret(&uuid)?;
     let cid = client_id()?;
@@ -358,7 +386,7 @@ pub async fn active_session(http: &reqwest::Client) -> Result<Option<Session>, S
     let access = v
         .get("access_token")
         .and_then(|x| x.as_str())
-        .ok_or("Your sign-in expired. Open Accounts and add the account again.")?
+        .ok_or("This account's sign-in expired. Open Accounts and add it again.")?
         .to_string();
     let new_refresh = v
         .get("refresh_token")
@@ -367,5 +395,7 @@ pub async fn active_session(http: &reqwest::Client) -> Result<Option<Session>, S
         .to_string();
     let (token, id, name) = mc_session(http, &access).await?;
     set_secret(&uuid, &new_refresh)?;
-    Ok(Some(Session { name, uuid: id, access_token: token }))
+    let session = Session { name, uuid: id, access_token: token };
+    sessions().insert(uuid, (session.clone(), Instant::now()));
+    Ok(Some(session))
 }

@@ -2,16 +2,16 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { CATEGORIES, Def } from "../lib/gameOptions";
 import { codeToKey, keyLabel, mouseToKey } from "../lib/keys";
+import { useLibrary } from "../lib/library";
 
 type Opts = Record<string, string>;
-type Note = { kind: "ok" | "error"; text: string } | null;
 
 export default function GameOptions() {
   const [opts, setOpts] = useState<Opts>({});
   const [saved, setSaved] = useState<Opts>({});
   const [cat, setCat] = useState(CATEGORIES[0].id);
   const [capturing, setCapturing] = useState<string | null>(null);
-  const [note, setNote] = useState<Note>(null);
+  const { notify } = useLibrary();
 
   useEffect(() => {
     invoke<Opts>("get_game_options").then((x) => { setOpts(x); setSaved(x); }).catch(() => {});
@@ -43,15 +43,14 @@ export default function GameOptions() {
   }, [capturing]);
 
   async function save(values: Opts = opts) {
-    setNote(null);
     try {
       await invoke("set_game_options", { values });
       setOpts(values);
       setSaved(values);
-      setNote({ kind: "ok", text: "Saved. New instances will start with these options." });
+      notify("ok", "Saved. New instances will start with these options.");
       return true;
     } catch (e) {
-      setNote({ kind: "error", text: String(e) });
+      notify("error", String(e));
       return false;
     }
   }
@@ -60,9 +59,9 @@ export default function GameOptions() {
     if (dirty && !(await save())) return;
     try {
       const n = await invoke<number>("apply_game_options");
-      setNote({ kind: "ok", text: n === 0 ? "No existing instance has an options file yet; they will pick these up on first launch." : `Updated ${n} existing instance${n > 1 ? "s" : ""}. Close the game first, or it will overwrite them when it closes.` });
+      notify("ok", n === 0 ? "No existing instance has an options file yet; they will pick these up on first launch." : `Updated ${n} existing instance${n > 1 ? "s" : ""}. Close the game first, or it will overwrite them when it closes.`);
     } catch (e) {
-      setNote({ kind: "error", text: String(e) });
+      notify("error", String(e));
     }
   }
 
@@ -119,23 +118,21 @@ export default function GameOptions() {
         {customized > 0 && ` ${customized} customized.`}
       </p>
 
-      {note && <p className={note.kind === "error" ? "error" : "ok"}>{note.text}</p>}
-
       <div className="seg" role="tablist" style={{ justifySelf: "start", flexWrap: "wrap" }}>
         {CATEGORIES.map((c) => (
           <button key={c.id} className={cat === c.id ? "on" : ""} onClick={() => { setCat(c.id); setCapturing(null); }}>{c.label}</button>
         ))}
       </div>
 
-      <section className="panel stack">
+      <section className="panel glass">
         {toggles.map(row)}
         {keys.length > 0 && <h2>Key bindings</h2>}
         {keys.map(row)}
         {keys.length > 0 && <p className="muted small">Click a key, then press the new one. Backspace unbinds, Escape cancels.</p>}
       </section>
 
-      <div className="row-between" style={{ justifyContent: "flex-start", gap: 12 }}>
-        <button className="small-btn" disabled={!dirty} onClick={() => save()}>Save</button>
+      <div className="actions">
+        <button className="small-btn primary" disabled={!dirty} onClick={() => save()}>Save</button>
         <button className="small-btn" onClick={applyExisting}>Apply to existing instances</button>
         <button className="small-btn" disabled={customized === 0} onClick={() => save({})}>Reset all</button>
       </div>

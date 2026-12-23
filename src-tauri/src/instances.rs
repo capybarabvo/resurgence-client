@@ -5,7 +5,7 @@ use crate::paths::Dirs;
 use crate::settings;
 use serde::Serialize;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 
 fn es<E: std::fmt::Display>(e: E) -> String {
@@ -21,6 +21,11 @@ pub struct InstanceInfo {
     pub custom_settings: bool,
     pub active: bool,
     pub mods: usize,
+    pub game_version: String,
+    pub account: Option<String>,
+    pub icon: Option<String>,
+    pub last_played: Option<u64>,
+    pub play_secs: u64,
 }
 
 pub fn slug(name: &str) -> String {
@@ -46,7 +51,25 @@ pub fn valid_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
-fn clean_name(name: &str) -> Result<String, String> {
+/// Versions become folder names and URLs, so only a tame alphabet is allowed.
+pub fn valid_version(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 40
+        && !v.contains("..")
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+}
+
+fn check_target(loader: &str, version: &str) -> Result<(), String> {
+    if loader != "vanilla" && loader != "fabric" {
+        return Err("That loader is not supported yet.".to_string());
+    }
+    if !valid_version(version) {
+        return Err("That is not a valid Minecraft version.".to_string());
+    }
+    Ok(())
+}
+
+pub fn clean_name(name: &str) -> Result<String, String> {
     let n = name.trim();
     if n.is_empty() || n.chars().count() > 40 || n.chars().any(|c| c.is_control()) {
         return Err("Pick a name up to 40 characters.".to_string());
@@ -54,7 +77,7 @@ fn clean_name(name: &str) -> Result<String, String> {
     Ok(n.to_string())
 }
 
-fn unique_id(dirs: &Dirs, base: &str) -> String {
+pub fn unique_id(dirs: &Dirs, base: &str) -> String {
     let mut id = base.to_string();
     let mut n = 2;
     while dirs.instance(&id).exists() {
@@ -121,6 +144,11 @@ pub fn list(dirs: &Dirs) -> Result<Vec<InstanceInfo>, String> {
             custom_settings: cfg.settings.is_some(),
             name: cfg.name,
             loader: cfg.loader,
+            game_version: cfg.game_version,
+            account: cfg.account,
+            icon: cfg.icon,
+            last_played: cfg.last_played,
+            play_secs: cfg.play_secs,
             id,
         });
     }
@@ -128,7 +156,7 @@ pub fn list(dirs: &Dirs) -> Result<Vec<InstanceInfo>, String> {
     Ok(out)
 }
 
-fn existing(dirs: &Dirs, id: &str) -> Result<std::path::PathBuf, String> {
+pub fn existing(dirs: &Dirs, id: &str) -> Result<std::path::PathBuf, String> {
     if !valid_id(id) || !dirs.instance(id).is_dir() {
         return Err("That instance no longer exists.".to_string());
     }
@@ -136,14 +164,12 @@ fn existing(dirs: &Dirs, id: &str) -> Result<std::path::PathBuf, String> {
 }
 
 /// New instances start from a copy of the default launch settings; the copy is theirs to change.
-pub fn create(dirs: &Dirs, name: &str, loader: &str) -> Result<String, String> {
+pub fn create(dirs: &Dirs, name: &str, loader: &str, version: &str) -> Result<String, String> {
     let name = clean_name(name)?;
-    if loader != "vanilla" && loader != "fabric" {
-        return Err("That loader is not supported yet.".to_string());
-    }
+    check_target(loader, version)?;
     ensure_default(dirs)?;
     let defaults = settings::load(&dirs.root).defaults;
-    let cfg = InstanceConfig { name: name.clone(), loader: loader.to_string(), loader_version: None, settings: Some(defaults) };
+    let cfg = InstanceConfig { name: name.clone(), loader: loader.to_string(), settings: Some(defaults), game_version: version.to_string(), ..Default::default() };
     let id = unique_id(dirs, &slug(&name));
     instance::save(&dirs.instance(&id), &cfg)?;
     Ok(id)
@@ -172,15 +198,16 @@ pub fn duplicate(dirs: &Dirs, id: &str) -> Result<String, String> {
     let dst = dirs.instance(&new_id);
     copy_dir(&src, &dst)?;
     cfg.name = name;
+    cfg.last_played = None;
+    cfg.play_secs = 0;
     instance::save(&dst, &cfg)?;
     Ok(new_id)
 }
 
 pub fn rename(dirs: &Dirs, id: &str, name: &str) -> Result<(), String> {
     let dir = existing(dirs, id)?;
-    let mut cfg = instance::load(&dir);
-    cfg.name = clean_name(name)?;
-    instance::save(&dir, &cfg)
+    let name = clean_name(name)?;
+    instance::update(&dir, |c| c.name = name)
 }
 
 pub fn set_active(dirs: &Dirs, id: &str) -> Result<(), String> {
@@ -210,15 +237,27 @@ pub fn get_config(dirs: &Dirs, id: &str) -> Result<InstanceConfig, String> {
     Ok(instance::load(&existing(dirs, id)?))
 }
 
-pub fn set_loader(dirs: &Dirs, id: &str, loader: &str) -> Result<(), String> {
-    if loader != "vanilla" && loader != "fabric" {
-        return Err("That loader is not supported yet.".to_string());
-    }
+/// Changes loader and Minecraft version. A pinned loader version only survives if neither changed.
+pub fn set_target(dirs: &Dirs, id: &str, loader: &str, version: &str) -> Result<(), String> {
+    check_target(loader, version)?;
     let dir = existing(dirs, id)?;
-    let mut cfg = instance::load(&dir);
-    cfg.loader = loader.to_string();
-    cfg.loader_version = None;
-    instance::save(&dir, &cfg)
+    instance::update(&dir, |c| {
+        if c.loader != loader || c.game_version != version {
+            c.loader_version = None;
+        }
+        c.loader = loader.to_string();
+        c.game_version = version.to_string();
+    })
+}
+
+pub fn set_account(dirs: &Dirs, id: &str, account: Option<String>) -> Result<(), String> {
+    let dir = existing(dirs, id)?;
+    if let Some(a) = &account {
+        if !crate::auth::list().accounts.iter().any(|x| &x.uuid == a) {
+            return Err("Unknown account".to_string());
+        }
+    }
+    instance::update(&dir, |c| c.account = account)
 }
 
 /// `None` makes the instance follow the launcher's defaults again.
@@ -228,15 +267,13 @@ pub fn set_settings(dirs: &Dirs, id: &str, values: Option<InstanceSettings>) -> 
         Some(s) => {
             let s = s.sanitized()?;
             if !s.java_path.is_empty() {
-                crate::java::check_java(&s.java_path, crate::target::JAVA_MAJOR as u32)?;
+                crate::java::check_java(&s.java_path, 8)?;
             }
             Some(s)
         }
         None => None,
     };
-    let mut cfg = instance::load(&dir);
-    cfg.settings = clean;
-    instance::save(&dir, &cfg)
+    instance::update(&dir, |c| c.settings = clean)
 }
 
 // ---- export / import (a zip of the instance folder) -----------------------------------
@@ -257,7 +294,8 @@ fn add_dir(
             add_dir(zip, root, &path, opts)?;
         } else {
             zip.start_file(rel, opts).map_err(es)?;
-            zip.write_all(&fs::read(&path).map_err(es)?).map_err(es)?;
+            // Streamed: worlds can be far bigger than what we want to hold in memory.
+            std::io::copy(&mut fs::File::open(&path).map_err(es)?, zip).map_err(es)?;
         }
     }
     Ok(())
@@ -321,9 +359,19 @@ pub fn import(dirs: &Dirs, path: &Path) -> Result<String, String> {
         s
     };
     let mut cfg: InstanceConfig = serde_json::from_str(&text).map_err(es)?;
-    if cfg.loader != "vanilla" && cfg.loader != "fabric" {
+    if check_target(&cfg.loader, "1").is_err() {
         cfg.loader = "vanilla".to_string();
     }
+    if !valid_version(&cfg.game_version) {
+        cfg.game_version = crate::target::MINECRAFT_VERSION.to_string();
+    }
+    if cfg.loader_version.as_deref().map_or(false, |v| !valid_version(v)) {
+        cfg.loader_version = None;
+    }
+    // These describe the computer it came from.
+    cfg.account = None;
+    cfg.last_played = None;
+    cfg.play_secs = 0;
     // A downloaded pack must not choose which program the launcher runs.
     if let Some(s) = cfg.settings.as_mut() {
         s.java_path.clear();
@@ -351,6 +399,15 @@ mod tests {
         assert_eq!(slug("  ../etc  "), "etc");
         assert_eq!(slug("???"), "instance");
         assert!(valid_id(&slug("Hello World")));
+    }
+
+    #[test]
+    fn versions_cannot_escape_the_folder() {
+        assert!(valid_version("1.21.11"));
+        assert!(valid_version("26.1"));
+        assert!(!valid_version("../1"));
+        assert!(!valid_version("1/2"));
+        assert!(!valid_version(""));
     }
 
     #[test]

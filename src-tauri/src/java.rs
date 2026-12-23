@@ -40,7 +40,17 @@ fn major_of(java: &str) -> Option<u32> {
     parse_major(&String::from_utf8_lossy(&out.stderr))
 }
 
-/// Finds a Java of at least `min` major version: JAVA_HOME first, then PATH.
+/// Can Java `found` run a game made for Java `need`? Newer is fine from 17 on;
+/// older versions of the game (and Fabric on them) break on anything but their own.
+pub fn fits(found: u32, need: u32) -> bool {
+    match need {
+        0..=8 => found == 8,
+        9..=16 => (need..=17).contains(&found),
+        _ => found >= need,
+    }
+}
+
+/// Finds a Java that fits `min`: JAVA_HOME first, then PATH.
 pub fn find_java(min: u32) -> Result<String, String> {
     let exe = if cfg!(windows) { "java.exe" } else { "java" };
     let mut candidates: Vec<String> = Vec::new();
@@ -49,7 +59,7 @@ pub fn find_java(min: u32) -> Result<String, String> {
     }
     candidates.push("java".to_string());
     for c in candidates {
-        if major_of(&c).map_or(false, |m| m >= min) {
+        if major_of(&c).map_or(false, |m| fits(m, min)) {
             return Ok(c);
         }
     }
@@ -66,6 +76,13 @@ mod tests {
         assert_eq!(parse_major("openjdk version \"17.0.9\" 2023-10-17"), Some(17));
         assert_eq!(parse_major("java version \"1.8.0_292\""), Some(8));
         assert_eq!(parse_major("nothing here"), None);
+    }
+
+    #[test]
+    fn picks_a_java_the_game_can_run_on() {
+        assert!(fits(8, 8) && !fits(21, 8));
+        assert!(fits(17, 16) && !fits(21, 16));
+        assert!(fits(21, 17) && fits(25, 21) && !fits(17, 21));
     }
 }
 
@@ -204,10 +221,14 @@ async fn install_runtime(dirs: &Dirs, major: u32, http: &reqwest::Client, on: &P
 }
 
 /// Java for the game: one already on the PC, else the launcher's own copy, else download it once.
-pub async fn ensure(min: u32, http: &reqwest::Client, on: &Progress) -> Result<String, String> {
-    if let Ok(path) = find_java(min) {
+pub async fn ensure(need: u32, http: &reqwest::Client, on: &Progress) -> Result<String, String> {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    if let Ok(path) = find_java(need) {
         return Ok(path);
     }
+    // Java 16 is no longer distributed; 17 runs the one version that asked for it.
+    let min = if need == 16 { 17 } else { need };
     let dirs = Dirs::new()?;
     if let Some(path) = runtime_java(&dirs, min) {
         return Ok(path);

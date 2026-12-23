@@ -1,6 +1,10 @@
-import { Home, Puzzle, Shirt, Boxes, Gauge, Settings, UserRound } from "lucide-react";
+import { useRef } from "react";
+import { Home, Compass, Shirt, Boxes, Gauge, Settings } from "lucide-react";
+import { useGames } from "../lib/library";
+import { useLens } from "../lib/useLens";
+import AccountSwitcher from "./AccountSwitcher";
 
-export type PageId = "home" | "mods" | "skins" | "instances" | "performance" | "settings" | "accounts";
+export type PageId = "home" | "discover" | "skins" | "instances" | "performance" | "settings" | "accounts";
 
 const GROUPS = [
   { label: "Play", items: [
@@ -8,7 +12,7 @@ const GROUPS = [
     { id: "instances", label: "Instances", Icon: Boxes },
   ] },
   { label: "Library", items: [
-    { id: "mods", label: "Mods", Icon: Puzzle },
+    { id: "discover", label: "Discover", Icon: Compass },
     { id: "skins", label: "Skins", Icon: Shirt },
   ] },
   { label: "Launcher", items: [
@@ -17,16 +21,14 @@ const GROUPS = [
   ] },
 ] as const;
 
-interface Props {
-  page: PageId;
-  onNavigate: (p: PageId) => void;
-  accountName: string | null;
-}
+export default function Sidebar({ page, onNavigate }: { page: PageId; onNavigate: (p: PageId) => void }) {
+  const ref = useRef<HTMLElement>(null);
+  useLens(ref, { rim: 30, strength: 80, blur: 7 });
+  const running = Object.values(useGames().games).filter((g) => g.phase === "running").length;
 
-export default function Sidebar({ page, onNavigate, accountName }: Props) {
   return (
-    <nav className="sidebar" aria-label="Main">
-      <div className="brand">Resurgence</div>
+    <nav className="sidebar" aria-label="Main" ref={ref}>
+      <div className="brand" data-tauri-drag-region>Resurgence</div>
       {GROUPS.map((group) => (
         <div key={group.label} className="nav-group">
           <div className="nav-label">{group.label}</div>
@@ -40,16 +42,14 @@ export default function Sidebar({ page, onNavigate, accountName }: Props) {
                 >
                   <Icon size={18} strokeWidth={1.75} />
                   {label}
+                  {id === "instances" && running > 0 && <span className="live" title={`${running} running`}>{running}</span>}
                 </button>
               </li>
             ))}
           </ul>
         </div>
       ))}
-      <button className={page === "accounts" ? "nav account active" : "nav account"} onClick={() => onNavigate("accounts")}>
-        {accountName ? <span className="avatar sm">{accountName.slice(0, 1).toUpperCase()}</span> : <UserRound size={18} strokeWidth={1.75} />}
-        {accountName ?? "Sign in"}
-      </button>
+      <AccountSwitcher current={page === "accounts"} onManage={() => onNavigate("accounts")} />
     </nav>
   );
 }

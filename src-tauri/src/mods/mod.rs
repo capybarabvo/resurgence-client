@@ -1,7 +1,7 @@
 pub mod curseforge;
 pub mod modrinth;
 
-use crate::minecraft::download::{ensure_file, fetch, Job};
+use crate::minecraft::download::{ensure_file, fetch, sha1_hex, Job};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -30,6 +30,7 @@ pub struct Resolved {
     pub sha1: Option<String>,
     pub project_id: String,
     pub name: String,
+    pub icon: Option<String>,
     pub deps: Vec<String>,
 }
 
@@ -38,6 +39,8 @@ pub struct Meta {
     pub source: String,
     pub project_id: String,
     pub name: String,
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -47,6 +50,8 @@ pub struct InstalledMod {
     pub enabled: bool,
     pub name: String,
     pub source: Option<String>,
+    pub project_id: Option<String>,
+    pub icon: Option<String>,
 }
 
 pub fn mods_dir(game_dir: &Path) -> PathBuf {
@@ -105,6 +110,8 @@ pub fn list(game_dir: &Path) -> Result<Vec<InstalledMod>, String> {
                 .map(|m| m.name.clone())
                 .unwrap_or_else(|| base.trim_end_matches(".jar").to_string()),
             source: m.map(|m| m.source.clone()),
+            project_id: m.map(|m| m.project_id.clone()),
+            icon: m.and_then(|m| m.icon.clone()),
             file,
         });
     }
@@ -172,7 +179,7 @@ async fn resolve(
     loader: &str,
 ) -> Result<Resolved, String> {
     match source {
-        "modrinth" => modrinth::resolve(http, id, mc, loader).await,
+        "modrinth" => modrinth::resolve(http, id, Some(mc), Some(loader)).await,
         "curseforge" => {
             let key = key.ok_or("Add your CurseForge API key first")?;
             curseforge::resolve(http, key, id, mc, loader).await
@@ -198,11 +205,111 @@ async fn install_resolved(
     let name = safe_filename(&r.filename)?;
     ensure_file(http, &Job { url: r.url.clone(), dest: dir.join(&name), sha1: r.sha1.clone() }).await?;
     let mut meta = load_meta(dir);
-    meta.insert(
-        name,
-        Meta { source: source.to_string(), project_id: r.project_id.clone(), name: r.name.clone() },
-    );
+    // A newer build has another file name. Two versions of one mod side by side crash the game.
+    let old: Vec<String> = meta
+        .iter()
+        .filter(|(file, m)| **file != name && m.source == source && m.project_id == r.project_id)
+        .map(|(file, _)| file.clone())
+        .collect();
+    for file in old {
+        remove_file(dir, &file)?;
+        meta.remove(&file);
+    }
+    let _ = fs::remove_file(dir.join(format!("{name}.disabled")));
+    meta.insert(name, Meta::of(source, r));
     save_meta(dir, &meta)
+}
+
+impl Meta {
+    pub fn of(source: &str, r: &Resolved) -> Self {
+        Meta { source: source.to_string(), project_id: r.project_id.clone(), name: r.name.clone(), icon: r.icon.clone() }
+    }
+}
+
+/// Deletes a mod whether it is enabled or not; already gone is fine.
+fn remove_file(dir: &Path, base: &str) -> Result<(), String> {
+    for name in [base.to_string(), format!("{base}.disabled")] {
+        match fs::remove_file(dir.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("Could not replace {base}: {e}. Close the game first."));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Installs change files and their index together: one at a time.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[derive(Serialize)]
+pub struct Update {
+    pub file: String,
+    pub version: String,
+}
+
+/// Mods with a newer release on Modrinth, found by checksum (so it works for dropped files too).
+async fn newer(
+    http: &reqwest::Client,
+    game_dir: &Path,
+    mc: &str,
+    loader: &str,
+) -> Result<Vec<(InstalledMod, modrinth::Version)>, String> {
+    let dir = mods_dir(game_dir);
+    let installed = list(game_dir)?;
+    let hashed = tokio::task::spawn_blocking(move || {
+        installed
+            .into_iter()
+            .filter_map(|m| Some((sha1_hex(&fs::read(dir.join(&m.file)).ok()?), m)))
+            .collect::<HashMap<_, _>>()
+    })
+    .await
+    .map_err(es)?;
+    if hashed.is_empty() {
+        return Ok(vec![]);
+    }
+    let hashes: Vec<&String> = hashed.keys().collect();
+    let mut latest = modrinth::latest(http, &hashes, mc, loader).await?;
+    let mut out: Vec<_> = hashed
+        .into_iter()
+        .filter_map(|(hash, m)| {
+            let v = latest.remove(&hash)?;
+            let current = v.files.iter().any(|f| f.hashes.sha1.as_deref() == Some(hash.as_str()));
+            (!current).then_some((m, v))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+    Ok(out)
+}
+
+pub async fn check_updates(http: &reqwest::Client, game_dir: &Path, mc: &str, loader: &str) -> Result<Vec<Update>, String> {
+    let found = newer(http, game_dir, mc, loader).await?;
+    Ok(found.into_iter().map(|(m, v)| Update { file: m.file, version: v.version_number }).collect())
+}
+
+/// Replaces every outdated mod, keeping disabled ones disabled. Returns how many changed.
+pub async fn update_all(http: &reqwest::Client, game_dir: &Path, mc: &str, loader: &str) -> Result<usize, String> {
+    let _turn = TURN.lock().await;
+    let dir = mods_dir(game_dir);
+    let found = newer(http, game_dir, mc, loader).await?;
+    let ids: Vec<&str> = found.iter().map(|(_, v)| v.project_id.as_str()).collect();
+    let info = modrinth::projects(http, &ids).await?;
+    let mut done = 0;
+    for (old, v) in &found {
+        let (name, icon) = info.get(&v.project_id).cloned().unwrap_or((old.name.clone(), None));
+        let r = modrinth::resolved(v, name, icon)?;
+        let new = safe_filename(&r.filename)?;
+        install_resolved(http, &dir, "modrinth", &r).await?;
+        // Files that were dropped in by hand are not in the index.
+        if base_name(&old.file) != new {
+            remove_file(&dir, base_name(&old.file))?;
+        }
+        if !old.enabled {
+            set_enabled(game_dir, &new, false)?;
+        }
+        done += 1;
+    }
+    Ok(done)
 }
 
 /// Installs a mod plus its required dependencies (from the same source). Returns installed names.
@@ -215,6 +322,7 @@ pub async fn install(
     loader: &str,
     key: Option<&str>,
 ) -> Result<Vec<String>, String> {
+    let _turn = TURN.lock().await;
     let dir = mods_dir(game_dir);
     fs::create_dir_all(&dir).map_err(es)?;
     let mut queue = vec![id.to_string()];
@@ -254,6 +362,17 @@ mod tests {
         assert!(safe_filename("a\\b.jar").is_err());
         assert!(safe_filename("tool.exe").is_err());
         assert!(safe_filename("").is_err());
+    }
+
+    #[test]
+    fn removing_an_old_version_finds_disabled_files() {
+        let dir = std::env::temp_dir().join(format!("resurgence-mods-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.jar.disabled"), b"x").unwrap();
+        remove_file(&dir, "a.jar").unwrap();
+        assert!(!dir.join("a.jar.disabled").exists());
+        assert!(remove_file(&dir, "a.jar").is_ok());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

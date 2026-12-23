@@ -1,123 +1,85 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Copy, ExternalLink, Trash2, UserPlus } from "lucide-react";
+import Dialog from "../components/Dialog";
+import { Avatar } from "../components/Icons";
+import { useLibrary } from "../lib/library";
+import type { Account } from "../lib/types";
 
-interface Account { uuid: string; name: string }
-interface AccountList { accounts: Account[]; active: string | null }
 interface DeviceCode { userCode: string; verificationUri: string; deviceCode: string; expiresIn: number; interval: number }
 
-export default function Accounts({ onChange }: { onChange: () => void }) {
-  const [list, setList] = useState<AccountList>({ accounts: [], active: null });
-  const [hasId, setHasId] = useState(false);
-  const [idInput, setIdInput] = useState("");
+export default function Accounts() {
+  const { accounts, account, instances, run, notify, refreshAccounts, switchAccount } = useLibrary();
   const [code, setCode] = useState<DeviceCode | null>(null);
-  const [error, setError] = useState("");
+  const [removing, setRemoving] = useState<Account | null>(null);
 
-  const refresh = useCallback(async () => {
-    try {
-      setList(await invoke<AccountList>("list_accounts"));
-      setHasId(await invoke<boolean>("has_client_id"));
-    } catch { /* browser preview */ }
-    onChange();
-  }, [onChange]);
-
-  useEffect(() => { refresh(); }, [refresh]);
-
-  async function saveId() {
-    setError("");
-    try {
-      await invoke("set_client_id", { id: idInput });
-      setIdInput("");
-      refresh();
-    } catch (e) { setError(String(e)); }
-  }
-
-  async function addAccount() {
-    setError("");
+  async function add() {
     try {
       const c = await invoke<DeviceCode>("begin_login");
       setCode(c);
-      await invoke("finish_login", { deviceCode: c.deviceCode, expiresIn: c.expiresIn, interval: c.interval });
-      setCode(null);
-      refresh();
+      const a = await invoke<Account>("finish_login", { deviceCode: c.deviceCode, expiresIn: c.expiresIn, interval: c.interval });
+      notify("ok", `Signed in as ${a.name}.`);
     } catch (e) {
-      setCode(null);
-      setError(String(e));
+      if (!String(e).includes("cancelled")) notify("error", String(e));
     }
-  }
-
-  async function cancel() {
-    await invoke("cancel_login").catch(() => {});
     setCode(null);
+    refreshAccounts();
   }
 
-  async function act(fn: () => Promise<unknown>) {
-    setError("");
-    try { await fn(); } catch (e) { setError(String(e)); }
-    refresh();
-  }
+  const usedBy = (a: Account) => instances.filter((i) => i.account === a.uuid).map((i) => i.name);
 
   return (
-    <div className="page wide">
-      <header>
-        <h1>Accounts</h1>
-        <p className="muted">Sign-in happens on Microsoft's own page. The launcher never sees your password; only a renewable token is kept in your system's credential store.</p>
+    <div className="page">
+      <header className="row-between">
+        <div>
+          <h1>Accounts</h1>
+          <p className="muted">Add as many as you own and switch from the sidebar. An instance can also be tied to one account in its settings.</p>
+        </div>
+        <button className="small-btn primary" disabled={code !== null} onClick={add}><UserPlus size={16} /> Add account</button>
       </header>
 
-      {error && <p className="error">{error}</p>}
-
-      {!hasId && (
-        <section className="panel stack">
-          <h2>One-time setup</h2>
-          <p className="muted small">Sign-in needs a Microsoft application ID (an Azure app registration that Mojang has approved). Paste it here once. It is not a secret.</p>
-          <form className="searchbox" onSubmit={(e) => { e.preventDefault(); saveId(); }}>
-            <input value={idInput} onChange={(e) => setIdInput(e.target.value)} placeholder="Application (client) ID" />
-            <button className="small-btn" type="submit">Save</button>
-          </form>
-        </section>
-      )}
-
-      {code && (
-        <section className="panel stack">
-          <h2>Finish signing in</h2>
-          <p className="muted small">Open the Microsoft page, enter this code, and approve. This window continues by itself.</p>
-          <div className="code-box">
-            <span>{code.userCode}</span>
-            <button className="icon-btn" aria-label="Copy code" onClick={() => navigator.clipboard.writeText(code.userCode)}><Copy size={16} /></button>
-          </div>
-          <div className="row-between">
-            <button className="small-btn" onClick={() => invoke("open_url", { url: code.verificationUri }).catch((e) => setError(String(e)))}>
-              <ExternalLink size={14} /> Open Microsoft
-            </button>
-            <button className="small-btn" onClick={cancel}>Cancel</button>
-          </div>
-        </section>
-      )}
-
-      <section className="panel stack">
-        <div className="row-between">
-          <h2>Your accounts</h2>
-          <button className="small-btn" disabled={!hasId || code !== null} onClick={addAccount}><UserPlus size={14} /> Add account</button>
-        </div>
-        {list.accounts.length === 0 && <p className="muted">No accounts yet.</p>}
-        <ul className="list">
-          {list.accounts.map((a) => (
+      {accounts.length === 0 ? (
+        <section className="panel glass empty"><h2>No accounts yet</h2><p className="muted">Add the Microsoft account you bought Minecraft with.</p></section>
+      ) : (
+        <ul className="list glass">
+          {accounts.map((a) => (
             <li key={a.uuid} className="item">
-              <div className="avatar">{a.name.slice(0, 1).toUpperCase()}</div>
+              <Avatar uuid={a.uuid} name={a.name} size={42} />
               <div className="grow">
-                <strong>{a.name}</strong>
-                {list.active === a.uuid && <span className="badge">Active</span>}
+                <strong className="ellipsis">{a.name}</strong>
+                <span className="muted small ellipsis">{usedBy(a).length ? `Always used by ${usedBy(a).join(", ")}` : "Microsoft account"}</span>
               </div>
-              {list.active !== a.uuid && (
-                <button className="small-btn" onClick={() => act(() => invoke("set_active_account", { uuid: a.uuid }))}>Use</button>
-              )}
-              <button className="icon-btn" aria-label={`Remove ${a.name}`} onClick={() => act(() => invoke("remove_account", { uuid: a.uuid }))}>
-                <Trash2 size={16} />
-              </button>
+              {account?.uuid === a.uuid ? <span className="badge">Selected</span>
+                : <button className="small-btn" onClick={() => switchAccount(a.uuid)}>Select</button>}
+              <button className="icon-btn danger" aria-label={`Remove ${a.name}`} onClick={() => setRemoving(a)}><Trash2 size={16} /></button>
             </li>
           ))}
         </ul>
-      </section>
+      )}
+      <p className="muted small">You sign in on Microsoft's own page, so the launcher never sees a password. It only keeps a renewable token in your system's credential store.</p>
+
+      {code && (
+        <Dialog title="Finish signing in" onClose={() => { invoke("cancel_login").catch(() => {}); setCode(null); }}>
+          <p className="muted">Open the Microsoft page, enter this code and approve. This window continues by itself.</p>
+          <div className="code-box">
+            <span>{code.userCode}</span>
+            <button className="icon-btn" aria-label="Copy code" onClick={() => navigator.clipboard.writeText(code.userCode).then(() => notify("ok", "Code copied."))}><Copy size={18} /></button>
+          </div>
+          {accounts.length > 0 && <p className="muted small">Adding a different account? If Microsoft picks the one you already use, open the page in a private window.</p>}
+          <div className="actions end">
+            <button className="small-btn primary" onClick={() => run(() => invoke("open_url", { url: code.verificationUri }))}><ExternalLink size={15} /> Open Microsoft</button>
+          </div>
+        </Dialog>
+      )}
+      {removing && (
+        <Dialog title={`Remove ${removing.name}?`} onClose={() => setRemoving(null)}>
+          <p className="muted">The launcher forgets this sign-in. The account itself and your instances are not touched.</p>
+          <div className="actions end">
+            <button className="small-btn" data-first onClick={() => setRemoving(null)}>Keep it</button>
+            <button className="small-btn danger solid" onClick={async () => { const a = removing; setRemoving(null); await run(() => invoke("remove_account", { uuid: a.uuid }), () => `Removed ${a.name}.`); refreshAccounts(); }}>Remove account</button>
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }
