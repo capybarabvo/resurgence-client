@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod auth;
+mod client;
 mod instance;
 mod instances;
 mod java;
@@ -16,6 +17,7 @@ mod perf;
 mod settings;
 mod skins;
 mod target;
+mod updates;
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -195,6 +197,19 @@ fn remove_mod(instance: String, file: String) -> Result<(), String> {
     mods::remove(&open_instance(&instance)?.0, &file)
 }
 
+// ---- updates ------------------------------------------------------------------
+
+#[tauri::command]
+async fn check_updates() -> Result<updates::Updates, String> {
+    updates::check(&http()?, &paths::Dirs::new()?).await
+}
+
+/// The in-game client. It would also update itself at the next launch.
+#[tauri::command]
+async fn update_client() -> Result<(), String> {
+    client::update(&http()?, &paths::Dirs::new()?).await
+}
+
 // ---- modpacks ----------------------------------------------------------------
 
 #[tauri::command]
@@ -210,7 +225,8 @@ async fn install_modpack(app: tauri::AppHandle, id: String) -> Result<String, St
 
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    const ALLOWED: [&str; 5] = [
+    const ALLOWED: [&str; 6] = [
+        updates::PAGES,
         "https://modrinth.com/",
         "https://www.curseforge.com/",
         "https://curseforge.com/",
@@ -452,6 +468,12 @@ async fn list_game_versions() -> Result<Vec<String>, String> {
     minecraft::launch::releases(&http()?).await
 }
 
+/// Minecraft versions Resurgence Client is out for, newest first.
+#[tauri::command]
+async fn list_client_versions() -> Result<Vec<String>, String> {
+    client::versions(&http()?, &paths::Dirs::new()?).await
+}
+
 #[tauri::command(async)]
 fn list_instances() -> Result<Vec<instances::InstanceInfo>, String> {
     instances::list(&paths::Dirs::new()?)
@@ -672,6 +694,8 @@ fn main() {
             list_mods,
             check_mod_updates,
             update_mods,
+            check_updates,
+            update_client,
             search_modpacks,
             install_modpack,
             has_curseforge_key,
@@ -714,6 +738,7 @@ fn main() {
             apply_game_options,
             list_instances,
             list_game_versions,
+            list_client_versions,
             create_instance,
             duplicate_instance,
             rename_instance,

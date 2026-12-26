@@ -6,7 +6,7 @@ import { InstanceIcon, ProjectIcon } from "../components/Icons";
 import LaunchForm, { LaunchSettings } from "../components/LaunchForm";
 import PlayButton from "../components/PlayButton";
 import { Group, Row } from "../components/ui";
-import VersionSelect from "../components/VersionSelect";
+import VersionSelect, { useVersions } from "../components/VersionSelect";
 import { lastPlayed, loaderName, playTime, plural, progressPct, progressText } from "../lib/format";
 import { useGames, useLibrary } from "../lib/library";
 import type { Installed, Instance } from "../lib/types";
@@ -132,6 +132,7 @@ function InstanceSettings({ instance, onDeleted }: { instance: Instance; onDelet
   const [deleting, setDeleting] = useState(false);
   const [busy, setBusy] = useState(false);
   const id = instance.id;
+  const hasClient = useVersions("resurgence")?.includes(instance.gameVersion) ?? false;
 
   useEffect(() => {
     invoke<{ settings: LaunchSettings | null }>("get_instance_config", { id }).then((c) => setDraft(c.settings)).catch(() => {});
@@ -160,12 +161,12 @@ function InstanceSettings({ instance, onDeleted }: { instance: Instance; onDelet
           </form>
         </Row>
         <Row label="Minecraft version" hint="Going back to an older version can damage worlds. Duplicate the instance first.">
-          <VersionSelect value={instance.gameVersion} onChange={(v) => target(instance.loader, v)} />
+          <VersionSelect value={instance.gameVersion} onChange={(v) => target(instance.loader, v)} loader={instance.loader} />
         </Row>
-        <Row label="Loader">
+        <Row label="Loader" hint={hasClient || instance.loader === "resurgence" ? "Resurgence Client is Fabric with our client built in." : `Resurgence Client is not out for ${instance.gameVersion}.`}>
           <div className="seg" role="group" aria-label="Loader">
-            {["fabric", "vanilla"].map((l) => (
-              <button key={l} className={instance.loader === l ? "on" : ""} aria-pressed={instance.loader === l} onClick={() => target(l, instance.gameVersion)}>{loaderName(l)}</button>
+            {["resurgence", "fabric", "vanilla"].map((l) => (
+              <button key={l} disabled={busy || (l === "resurgence" && !hasClient)} className={instance.loader === l ? "on" : ""} aria-pressed={instance.loader === l} onClick={() => target(l, instance.gameVersion)}>{loaderName(l)}</button>
             ))}
           </div>
         </Row>
@@ -281,7 +282,7 @@ export default function InstanceView({ instance, onBack, onDiscover }: { instanc
     <div className="page">
       <button className="back" onClick={onBack}><ArrowLeft size={16} /> Instances</button>
       <header className="inst-head">
-        <InstanceIcon id={instance.id} icon={instance.icon} size={76} />
+        <InstanceIcon id={instance.id} icon={instance.icon} loader={instance.loader} size={76} />
         <div className="grow">
           <h1 className="ellipsis">{instance.name}</h1>
           <p className="muted" role="status">

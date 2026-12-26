@@ -3,7 +3,7 @@ import type { Progress } from "./types";
 const compact = new Intl.NumberFormat("en", { notation: "compact" });
 export const count = (n: number) => compact.format(n);
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-export const loaderName = (l: string) => (l === "fabric" ? "Fabric" : "Vanilla");
+export const loaderName = (l: string) => (l === "resurgence" ? "Resurgence Client" : l === "fabric" ? "Fabric" : "Vanilla");
 
 export function lastPlayed(secs: number | null): string {
   if (!secs) return "Never played";

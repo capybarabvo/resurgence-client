@@ -30,6 +30,7 @@ impl Dirs {
             .ok_or_else(|| "Could not find your user data folder".to_string())
     }
     pub fn libraries(&self) -> PathBuf { self.root.join("libraries") }
+    pub fn client(&self) -> PathBuf { self.root.join("client") }
     pub fn assets(&self) -> PathBuf { self.root.join("assets") }
     pub fn versions(&self) -> PathBuf { self.root.join("versions") }
     pub fn natives(&self, version: &str) -> PathBuf { self.root.join("natives").join(version) }

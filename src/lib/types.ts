@@ -1,6 +1,7 @@
 export interface Instance {
   id: string;
   name: string;
+  /** "resurgence", "fabric" or "vanilla". */
   loader: string;
   customSettings: boolean;
   active: boolean;

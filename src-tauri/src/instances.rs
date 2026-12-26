@@ -59,6 +59,11 @@ pub fn valid_version(v: &str) -> bool {
         && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
 }
 
+/// The window knows "resurgence" as a loader of its own; the game runs it as Fabric plus our jars.
+fn split_loader(loader: &str) -> (&str, bool) {
+    if loader == "resurgence" { ("fabric", true) } else { (loader, false) }
+}
+
 fn check_target(loader: &str, version: &str) -> Result<(), String> {
     if loader != "vanilla" && loader != "fabric" {
         return Err("That loader is not supported yet.".to_string());
@@ -143,7 +148,7 @@ pub fn list(dirs: &Dirs) -> Result<Vec<InstanceInfo>, String> {
             mods: count_mods(&path),
             custom_settings: cfg.settings.is_some(),
             name: cfg.name,
-            loader: cfg.loader,
+            loader: if cfg.resurgence && cfg.loader == "fabric" { "resurgence".to_string() } else { cfg.loader },
             game_version: cfg.game_version,
             account: cfg.account,
             icon: cfg.icon,
@@ -166,10 +171,11 @@ pub fn existing(dirs: &Dirs, id: &str) -> Result<std::path::PathBuf, String> {
 /// New instances start from a copy of the default launch settings; the copy is theirs to change.
 pub fn create(dirs: &Dirs, name: &str, loader: &str, version: &str) -> Result<String, String> {
     let name = clean_name(name)?;
+    let (loader, resurgence) = split_loader(loader);
     check_target(loader, version)?;
     ensure_default(dirs)?;
     let defaults = settings::load(&dirs.root).defaults;
-    let cfg = InstanceConfig { name: name.clone(), loader: loader.to_string(), settings: Some(defaults), game_version: version.to_string(), ..Default::default() };
+    let cfg = InstanceConfig { name: name.clone(), loader: loader.to_string(), resurgence, settings: Some(defaults), game_version: version.to_string(), ..Default::default() };
     let id = unique_id(dirs, &slug(&name));
     instance::save(&dirs.instance(&id), &cfg)?;
     Ok(id)
@@ -239,13 +245,15 @@ pub fn get_config(dirs: &Dirs, id: &str) -> Result<InstanceConfig, String> {
 
 /// Changes loader and Minecraft version. A pinned loader version only survives if neither changed.
 pub fn set_target(dirs: &Dirs, id: &str, loader: &str, version: &str) -> Result<(), String> {
+    let (loader, resurgence) = split_loader(loader);
     check_target(loader, version)?;
     let dir = existing(dirs, id)?;
     instance::update(&dir, |c| {
-        if c.loader != loader || c.game_version != version {
+        if c.loader != loader || c.resurgence != resurgence || c.game_version != version {
             c.loader_version = None;
         }
         c.loader = loader.to_string();
+        c.resurgence = resurgence;
         c.game_version = version.to_string();
     })
 }
@@ -408,6 +416,21 @@ mod tests {
         assert!(!valid_version("../1"));
         assert!(!valid_version("1/2"));
         assert!(!valid_version(""));
+    }
+
+    #[test]
+    fn resurgence_is_fabric_with_a_mark() {
+        let dirs = Dirs { root: std::env::temp_dir().join(format!("resurgence-inst-{}", std::process::id())) };
+        let id = create(&dirs, "Mine", "resurgence", "1.21.11").unwrap();
+        let shown = |id: &str| list(&dirs).unwrap().into_iter().find(|i| i.id == id).unwrap().loader;
+        let cfg = get_config(&dirs, &id).unwrap();
+        assert_eq!((cfg.loader.as_str(), cfg.resurgence), ("fabric", true));
+        assert_eq!(shown(&id), "resurgence");
+        assert_eq!(shown(&duplicate(&dirs, &id).unwrap()), "resurgence");
+        set_target(&dirs, &id, "vanilla", "1.21.11").unwrap();
+        assert!(!get_config(&dirs, &id).unwrap().resurgence);
+        assert_eq!(shown(&id), "vanilla");
+        let _ = fs::remove_dir_all(&dirs.root);
     }
 
     #[test]

@@ -229,6 +229,14 @@ async fn prepare(http: &reqwest::Client, on: &Progress, id: &str, cfg: &Instance
         classpath = cp;
         extra_jvm = lp.jvm;
         extra_game = lp.game;
+        if cfg.resurgence {
+            on("Fetching Resurgence Client", 0, 1);
+            let jars = crate::client::jars(http, &dirs, version_id, &crate::instances::existing(&dirs, id)?).await?;
+            let list = std::env::join_paths(&jars).map_err(es)?;
+            if !jars.is_empty() {
+                extra_jvm.push(format!("-Dfabric.addMods={}", list.to_string_lossy()));
+            }
+        }
     }
 
     // Mojang's logging setup closes the Log4Shell hole in the versions that shipped with it.

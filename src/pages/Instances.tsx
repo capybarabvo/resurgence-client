@@ -4,7 +4,7 @@ import { FileUp, Package, Plus, Search } from "lucide-react";
 import Dialog from "../components/Dialog";
 import { InstanceIcon } from "../components/Icons";
 import PlayButton from "../components/PlayButton";
-import VersionSelect from "../components/VersionSelect";
+import VersionSelect, { useVersions } from "../components/VersionSelect";
 import { lastPlayed, loaderName, plural, progressText } from "../lib/format";
 import { useGames, useLibrary } from "../lib/library";
 import { useFileDrop, withExt } from "../lib/useFileDrop";
@@ -18,6 +18,13 @@ function NewInstance({ onClose, onCreated, onModpacks }: { onClose: () => void; 
   const [loader, setLoader] = useState("fabric");
   const [version, setVersion] = useState(active?.gameVersion ?? "1.21.11");
   const [busy, setBusy] = useState(false);
+  const clientVersions = useVersions("resurgence");
+  const missing = loader === "resurgence" && !clientVersions?.length;
+
+  function pick(l: string) {
+    setLoader(l);
+    if (l === "resurgence" && clientVersions?.length && !clientVersions.includes(version)) setVersion(clientVersions[0]);
+  }
 
   async function create() {
     setBusy(true);
@@ -36,17 +43,20 @@ function NewInstance({ onClose, onCreated, onModpacks }: { onClose: () => void; 
         </label>
         <div className="field">Loader
           <div className="seg" role="group" aria-label="Loader">
-            <button type="button" className={loader === "fabric" ? "on" : ""} aria-pressed={loader === "fabric"} onClick={() => setLoader("fabric")}>Fabric</button>
-            <button type="button" className={loader === "vanilla" ? "on" : ""} aria-pressed={loader === "vanilla"} onClick={() => setLoader("vanilla")}>Vanilla</button>
+            {["resurgence", "fabric", "vanilla"].map((l) => (
+              <button key={l} type="button" className={loader === l ? "on" : ""} aria-pressed={loader === l} disabled={l === "resurgence" && !clientVersions} onClick={() => pick(l)}>{loaderName(l)}</button>
+            ))}
           </div>
-          <span className="muted small">{loader === "fabric" ? "Needed for mods." : "The plain game, without mods."}</span>
+          <span className="muted small">{missing ? "Could not find a release of Resurgence Client. Check your connection and try again later."
+            : loader === "resurgence" ? "Our client, built in and always up to date. You can still add Fabric mods."
+            : loader === "fabric" ? "Needed for mods." : "The plain game, without mods."}</span>
         </div>
         <label className="field">Minecraft version
-          <VersionSelect value={version} onChange={setVersion} />
+          <VersionSelect value={version} onChange={setVersion} loader={loader} />
         </label>
         <div className="row-between">
           <button type="button" className="small-btn" onClick={onModpacks}><Package size={15} /> Use a modpack</button>
-          <button type="submit" className="small-btn primary" disabled={busy}>Create instance</button>
+          <button type="submit" className="small-btn primary" disabled={busy || missing}>Create instance</button>
         </div>
       </form>
     </Dialog>
@@ -104,7 +114,7 @@ export default function Instances({ onOpen, onDiscover }: { onOpen: (id: string)
           <article key={i.id} className={i.active ? "inst-card glass sel" : "inst-card glass"}>
             <button className="card-open" aria-label={`Open ${i.name}`} onClick={() => onOpen(i.id)} />
             <div className="inst-top">
-              <InstanceIcon id={i.id} icon={i.icon} size={54} />
+              <InstanceIcon id={i.id} icon={i.icon} loader={i.loader} size={54} />
               <PlayButton id={i.id} name={i.name} size="sm" />
             </div>
             <div>

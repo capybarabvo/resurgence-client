@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Moon, Sun } from "lucide-react";
 import { useTheme } from "../lib/theme";
+import Updates from "./Updates";
 
 type Win = ReturnType<typeof getCurrentWindow>;
 
@@ -19,6 +20,7 @@ export default function Titlebar() {
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="window-controls">
+        <Updates />
         <button aria-label={`Switch to ${next} mode`} title={`Switch to ${next} mode`} onClick={() => setTheme({ choice: next })}>
           {resolved === "dark" ? <Sun /> : <Moon />}
         </button>

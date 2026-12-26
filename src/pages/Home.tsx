@@ -21,7 +21,7 @@ export default function Home({ onOpen, onNavigate }: { onOpen: (id: string) => v
   return (
     <div className="page home">
       <section className="hero">
-        <InstanceIcon id={active.id} icon={active.icon} size={76} />
+        <InstanceIcon id={active.id} icon={active.icon} loader={active.loader} size={76} />
         <button className="hero-title" onClick={() => onOpen(active.id)}><h1>{active.name}</h1></button>
         <p className="hero-meta">
           {loaderName(active.loader)} {active.gameVersion} · {lastPlayed(active.lastPlayed)}{time && ` · ${time} in total`}
@@ -50,7 +50,7 @@ export default function Home({ onOpen, onNavigate }: { onOpen: (id: string) => v
           {recent.map((i) => (
             <article key={i.id} className="recent-card glass">
               <button className="card-open" aria-label={`Open ${i.name}`} onClick={() => onOpen(i.id)} />
-              <InstanceIcon id={i.id} icon={i.icon} size={44} />
+              <InstanceIcon id={i.id} icon={i.icon} loader={i.loader} size={44} />
               <div className="grow">
                 <strong className="ellipsis">{i.name}</strong>
                 <span className="muted small ellipsis">{loaderName(i.loader)} {i.gameVersion}</span>

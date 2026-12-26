@@ -32,7 +32,7 @@ export default function Dock({ hidden, onOpen }: { hidden: boolean; onOpen: (id:
       ) : shown && (
         <>
           <button className="dock-open grow" onClick={() => onOpen(shown.id)}>
-            <InstanceIcon id={shown.id} icon={shown.icon} size={38} />
+            <InstanceIcon id={shown.id} icon={shown.icon} loader={shown.loader} size={38} />
             <span className="dock-text">
               <strong className="ellipsis">{shown.name}</strong>
               <span className="muted small ellipsis" role="status">

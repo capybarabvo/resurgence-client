@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import logo from "../../src-tauri/icons/128x128.png";
 import { hasHat } from "./SkinPreview";
 
 /** Block textures drawn by the launcher (no Mojang art): base, shade, light, top layer. */
@@ -40,13 +41,13 @@ function block(id: string): string {
   return url;
 }
 
-export function InstanceIcon({ id, icon, size = 48 }: { id: string; icon?: string | null; size?: number }) {
+export function InstanceIcon({ id, icon, loader, size = 48 }: { id: string; icon?: string | null; loader: string; size?: number }) {
   const [broken, setBroken] = useState(false);
-  const remote = icon && !broken;
+  const picture = icon && !broken ? icon : loader === "resurgence" ? logo : null;
   return (
     <img
-      className={remote ? "tile" : "tile pixel"}
-      src={remote ? icon : block(id)}
+      className={picture ? "tile" : "tile pixel"}
+      src={picture ?? block(id)}
       onError={() => setBroken(true)}
       width={size} height={size} alt="" decoding="async" draggable={false}
     />

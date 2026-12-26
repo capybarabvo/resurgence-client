@@ -82,6 +82,9 @@ pub struct InstanceConfig {
     pub name: String,
     /// "vanilla" or "fabric" for now.
     pub loader: String,
+    /// Resurgence Client comes with the game. Only with "fabric".
+    #[serde(default)]
+    pub resurgence: bool,
     #[serde(default)]
     pub loader_version: Option<String>,
     /// None = follow the launcher's default settings.
@@ -108,6 +111,7 @@ impl Default for InstanceConfig {
         Self {
             name: default_name(),
             loader: "vanilla".into(),
+            resurgence: false,
             loader_version: None,
             settings: None,
             game_version: default_version(),
